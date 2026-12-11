@@ -6,12 +6,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <application
-        android:label="Sozoro"
+        android:label="Sozoro Fork"
         android:name="${applicationName}"
         android:icon="@mipmap/launcher_icon">
         <meta-data android:name="io.flutter.embedding.android.EnableFlutterGPU" android:value="true" />
         <activity
-            android:name=".MainActivity"
+            android:name="com.k9i.ccpocket.MainActivity"
             android:exported="false"
             android:launchMode="singleTop"
             android:taskAffinity=""
@@ -34,7 +34,7 @@
                 android:value="false" />
         </activity>
         <activity
-            android:name=".DeepLinkActivity"
+            android:name="com.k9i.ccpocket.DeepLinkActivity"
             android:excludeFromRecents="true"
             android:exported="true"
             android:noHistory="true"
@@ -56,13 +56,13 @@
             </intent-filter>
         </activity>
         <activity-alias
-            android:name=".MainActivityDefault"
+            android:name="${applicationId}.MainActivityDefault"
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/launcher_icon"
-            android:label="Sozoro"
+            android:label="Sozoro Fork"
             android:theme="@style/LaunchTheme"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="com.k9i.ccpocket.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -73,52 +73,52 @@
              update, so removing or renaming one would leave the people who
              selected it without a launcher icon. -->
         <activity-alias
-            android:name=".MainActivitySupporterLightOutline"
+            android:name="${applicationId}.MainActivitySupporterLightOutline"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_light_theme"
-            android:label="Sozoro"
+            android:label="Sozoro Fork"
             android:theme="@style/LaunchTheme"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="com.k9i.ccpocket.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".MainActivitySupporterProCopperEmerald"
+            android:name="${applicationId}.MainActivitySupporterProCopperEmerald"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_dark_theme"
-            android:label="Sozoro"
+            android:label="Sozoro Fork"
             android:theme="@style/LaunchTheme"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="com.k9i.ccpocket.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".MainActivitySupporterLightMono"
+            android:name="${applicationId}.MainActivitySupporterLightMono"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_light_mono"
-            android:label="Sozoro"
+            android:label="Sozoro Fork"
             android:theme="@style/LaunchTheme"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="com.k9i.ccpocket.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".MainActivitySupporterDarkMono"
+            android:name="${applicationId}.MainActivitySupporterDarkMono"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_dark_mono"
-            android:label="Sozoro"
+            android:label="Sozoro Fork"
             android:theme="@style/LaunchTheme"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="com.k9i.ccpocket.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
