@@ -95,11 +95,12 @@ export async function handleGetUsage(
   const antigravityRead = server.antigravityUsage(
     msg.refreshAntigravity === true,
   );
-  fetchAllUsage({ readClaudeLive: () => server.readClaudePlanUsage() })
+  fetchAllUsage({ accountServer: msg.accountServer, readClaudeLive: () => server.readClaudePlanUsage() })
     .then(async (usage) => {
       const sendUsage = (antigravity: UsageInfo[]) =>
         server.send(ws, {
           type: "usage_result",
+          ...(msg.accountServer ? { accountServer: msg.accountServer } : {}),
           providers: [...usage, ...antigravity],
         } as Record<string, unknown>);
       sendUsage(lastAntigravity);

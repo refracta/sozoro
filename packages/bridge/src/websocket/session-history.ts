@@ -670,7 +670,13 @@ export async function getCodexThreadHistory(
   server: BridgeWebSocketServer,
   threadId: string,
   projectPath?: string,
+  accountServer?: import("../codex-account-server.js").AccountServer,
 ): Promise<SessionHistoryMessage[]> {
+  if (accountServer) {
+    const proc = await server.createStandaloneCodexProcess(projectPath, accountServer);
+    try { return await getCodexThreadHistoryFromRpc(server, threadId, projectPath, proc); }
+    finally { proc.stop(); }
+  }
   if (!server.getActiveCodexProcess() && process.env.NODE_ENV === "test") {
     return getCodexSessionHistory(threadId);
   }

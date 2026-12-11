@@ -535,7 +535,7 @@ export async function forkCodexSession(
   // holds its write lock until it exits, and the source session keeps
   // running, so the fork must not be created by the source process.
   const forker = await server.createStandaloneCodexProcess(
-    session.worktreePath ?? projectPath,
+    session.worktreePath ?? projectPath, codexSettings?.accountServer,
   );
   let forked: Awaited<ReturnType<CodexProcess["forkThreadAtUserTurn"]>>;
   try {

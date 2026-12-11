@@ -1,3 +1,4 @@
+import { accountSocketUrl, type AccountServer } from "./codex-account-server.js";
 import { readCodexAppServerMode } from "./codex-app-server-config.js";
 import { codexUsageResetAt } from "./usage-limit.js";
 import { CodexRecovery, rateLimitFailure } from "./codex-recovery.js";
@@ -50,6 +51,7 @@ const CODEX_CLI_NOT_FOUND_MESSAGE =
   "Codex CLI is not installed or not available on PATH on the Bridge machine. Install it with `curl -fsSL https://chatgpt.com/codex/install.sh | sh`, then restart Bridge.";
 
 export interface CodexStartOptions {
+  accountServer?: AccountServer;
   threadId?: string;
   profile?: string;
   additionalWritableRoots?: string[];
@@ -73,6 +75,7 @@ export interface CodexStartOptions {
 }
 
 export interface CodexProcessEvents {
+  voice: [event: string, value?: string];
   message: [ServerMessage];
   status: [ProcessStatus];
   exit: [number | null];
@@ -457,7 +460,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
   private steerTempPaths: string[] = [];
   private readonly platform: NodeJS.Platform;
 
-  constructor(platform: NodeJS.Platform = process.platform) {
+  constructor(platform: NodeJS.Platform = process.platform, readonly accountServer?: AccountServer) {
     super();
     this.platform = platform;
   }
@@ -1002,6 +1005,18 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     return { threadId, thread };
   }
 
+  async hasLoadedThread(threadId: string): Promise<boolean> {
+    let cursor: string | null = null;
+    do {
+      const page = await this.request("thread/loaded/list", { cursor }, 3_000) as {
+        data: string[]; nextCursor: string | null;
+      };
+      if (page.data.includes(threadId)) return true;
+      cursor = page.nextCursor;
+    } while (cursor);
+    return false;
+  }
+
   async listThreads(
     params: {
       limit?: number;
@@ -1326,7 +1341,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       `[codex-process] Starting app-server (cwd: ${projectPath}, sandbox: ${sandboxLog}, approval: ${approvalLog}, reviewer: ${reviewerLog}, model: ${options?.model ?? "default"}, collaboration: ${this._collaborationMode})`,
     );
 
-    const transport = createCodexTransport(projectPath, this.platform);
+    const transport = createCodexTransport(projectPath, this.platform, this.accountServer ? accountSocketUrl(this.accountServer) : undefined);
     this.transport = transport;
 
     transport.on("data", (chunk: string) => {
@@ -2322,7 +2337,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       this._threadId = threadId;
       this._agentNickname = stringOrNull(thread?.agentNickname);
       this._agentRole = stringOrNull(thread?.agentRole);
-      const cliJoin = codexCliJoinTarget(threadId);
+      const cliJoin = this.accountServer ? undefined : codexCliJoinTarget(threadId);
       this.emitMessage({
         type: "system",
         subtype: "init",
@@ -3209,6 +3224,13 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     method: string,
     params: Record<string, unknown>,
   ): void {
+    if (method.startsWith("thread/realtime/")) {
+      if (params.threadId !== this._threadId || !this._threadId) return;
+      if (method === "thread/realtime/sdp" && typeof params.sdp === "string") this.emit("voice", "sdp", params.sdp);
+      if (method === "thread/realtime/error") this.emit("voice", "error", String(params.message ?? "Voice call failed"));
+      if (method === "thread/realtime/closed") this.emit("voice", "closed");
+      return;
+    }
     const isChildAgentNotification = this.backgroundTracker.observe(
       method,
       params,
@@ -4229,6 +4251,14 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     }
 
     return { input, tempPaths };
+  }
+
+  startVoice(threadId: string, sdp: string): Promise<unknown> {
+    return this.request("thread/realtime/start", { threadId, version: "v3", outputModality: "audio", transport: { type: "webrtc", sdp } }, 30_000);
+  }
+
+  stopVoice(threadId: string): Promise<unknown> {
+    return this.request("thread/realtime/stop", { threadId }, 10_000);
   }
 
   private request(

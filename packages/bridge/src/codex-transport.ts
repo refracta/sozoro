@@ -300,7 +300,9 @@ const managedServers = new Map<string, ManagedCodexAppServer>();
 export function createCodexTransport(
   projectPath: string,
   platform: NodeJS.Platform = process.platform,
+  accountUrl?: string,
 ): CodexTransport {
+  if (accountUrl) return new WebSocketCodexTransport(accountUrl);
   const mode = readCodexAppServerMode();
   if (mode === "external") {
     return new WebSocketCodexTransport(readCodexAppServerUrl(mode));

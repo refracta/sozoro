@@ -441,6 +441,7 @@ export async function handleResumeSession(
         server,
         sessionRefId,
         effectiveProjectPath,
+        msg.accountServer,
       );
       historyLoadMs = Date.now() - historyStartedAt;
       historyLoaded = true;
@@ -453,6 +454,7 @@ export async function handleResumeSession(
         worktreeOpts,
         "codex",
         withCodexAutoReviewPolicy(server, {
+          accountServer: msg.accountServer,
           threadId: sessionRefId,
           profile: effectiveProfile,
           approvalPolicy: codexPermissionSettings
@@ -611,17 +613,21 @@ export async function handleResumeSession(
         }),
       );
       const activeWriterConflict = isCodexThreadWriterConflict(err);
+      const owner = activeWriterConflict && msg.accountServer
+        ? await server.findWriterServer(sessionRefId) : undefined;
       server.failResumeOperation(
         resumeOperation.key,
         resumeOperation.operationId,
-        activeWriterConflict
-          ? codexErrorMessage(err)
+        owner
+          ? `This conversation is open on ${owner}. Select ${owner} to continue, or close it there before resuming on ${msg.accountServer}.`
+          : activeWriterConflict ? codexErrorMessage(err)
           : historyLoaded
             ? `Failed to restore Codex session: ${err}`
             : `Failed to load Codex session history: ${err}`,
-        activeWriterConflict
+        owner ? "codex_account_writer_conflict" : activeWriterConflict
           ? "codex_thread_writer_conflict"
           : undefined,
+        owner,
       );
     }
     return;

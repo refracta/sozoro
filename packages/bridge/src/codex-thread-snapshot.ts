@@ -100,7 +100,8 @@ export class CodexThreadSnapshot {
       // Pages are newest first; a thread listed again (rollout segments)
       // keeps its newest entry.
       for (const thread of page.data) {
-        if (!collected.has(thread.id)) collected.set(thread.id, thread);
+        const previous = collected.get(thread.id);
+        if (!previous || thread.updatedAt > previous.updatedAt) collected.set(thread.id, thread);
       }
     }).then(
       () => {

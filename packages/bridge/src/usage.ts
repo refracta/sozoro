@@ -101,18 +101,20 @@ export function mapCodexRateLimits(
 
 // Share concurrent reads, but never cache a completed snapshot: refresh must
 // query the service even when no Codex conversation has run since the last read.
-let pendingUsage: Promise<UsageInfo> | null = null;
+const pendingUsage = new Map<string, Promise<UsageInfo>>();
 const USAGE_RPC_TIMEOUT_MS = 10_000;
 
-export function fetchCodexUsage(): Promise<UsageInfo> {
-  pendingUsage ??= readCodexUsage().finally(() => {
-    pendingUsage = null;
-  });
-  return pendingUsage;
+export function fetchCodexUsage(account?: import("./codex-account-server.js").AccountServer): Promise<UsageInfo> {
+  const key = account ?? "default";
+  const existing = pendingUsage.get(key);
+  if (existing) return existing;
+  const request = readCodexUsage(account).finally(() => pendingUsage.delete(key));
+  pendingUsage.set(key, request);
+  return request;
 }
 
-async function readCodexUsage(): Promise<UsageInfo> {
-  const proc = new CodexProcess();
+async function readCodexUsage(account?: import("./codex-account-server.js").AccountServer): Promise<UsageInfo> {
+  const proc = new CodexProcess(undefined, account);
   try {
     // Initialize the account connection only; do not create a thread or turn.
     await proc.initializeOnly(homedir(), USAGE_RPC_TIMEOUT_MS);
@@ -295,11 +297,12 @@ export async function fetchAntigravityUsage(bin = "agy"): Promise<UsageInfo[]> {
  * plan limits do not apply; a Claude failure never blocks Codex usage.
  */
 export async function fetchAllUsage(options: {
+  accountServer?: import("./codex-account-server.js").AccountServer;
   readClaudeLive?: ClaudeLiveUsageReader;
 } = {}): Promise<UsageInfo[]> {
   const [claude, codex] = await Promise.all([
     fetchClaudeUsage(options.readClaudeLive).catch(() => null),
-    fetchCodexUsage(),
+    fetchCodexUsage(options.accountServer),
   ]);
   return claude ? [claude, codex] : [codex];
 }

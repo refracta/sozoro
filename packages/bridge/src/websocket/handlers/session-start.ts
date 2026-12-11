@@ -276,6 +276,7 @@ export async function handleStart(
               },
               provider,
               withCodexAutoReviewPolicy(server, {
+                accountServer: msg.accountServer,
                 profile: msg.profile,
                 approvalPolicy: codexPermissionSettings
                   ? codexPermissionSettings.approvalPolicy

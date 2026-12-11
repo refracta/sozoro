@@ -123,6 +123,7 @@ export interface SessionInfo {
   worktreeBranch?: string;
   /** Codex-specific settings used to start this session (for resume). */
   codexSettings?: {
+    accountServer?: CodexStartOptions["accountServer"];
     profile?: string;
     approvalPolicy?: string;
     approvalsReviewer?: string;
@@ -254,6 +255,7 @@ export interface SessionSummary {
   planMode?: boolean;
   model?: string;
   codexSettings?: {
+    accountServer?: CodexStartOptions["accountServer"];
     profile?: string;
     approvalPolicy?: string;
     approvalsReviewer?: string;
@@ -695,7 +697,7 @@ export class SessionManager {
       : undefined;
     const proc =
       effectiveProvider === "codex"
-        ? new CodexProcess()
+        ? new CodexProcess(undefined, effectiveCodexOptions?.accountServer)
         : effectiveProvider === "antigravity"
           ? new AntigravityProcess()
           : new SdkProcess();
@@ -1347,6 +1349,7 @@ export class SessionManager {
 
     if (effectiveProvider === "codex" && effectiveCodexOptions) {
       session.codexSettings = {
+        accountServer: effectiveCodexOptions.accountServer,
         profile: effectiveCodexOptions.profile,
         approvalPolicy: effectiveCodexOptions.approvalPolicy,
         approvalsReviewer: effectiveCodexOptions.approvalsReviewer,

@@ -150,6 +150,7 @@ import {
   recentSessionsFiltersRequested,
   buildRecentSessionPredicate,
   mergeRecentSessionPages,
+  recentSessionModifiedTime,
 } from "./websocket/recent-sessions.js";
 import {
   CONNECT_METADATA_REFRESH_COOLDOWN_MS,
@@ -460,7 +461,13 @@ interface DeltaTextChunk {
   charCount: number;
 }
 
+import { enabledAccountServers, type AccountServer } from "./codex-account-server.js";
+import { fetchCodexUsage as fetchAccountUsage } from "./usage.js";
+
+import { CodexVoiceCalls } from "./codex-voice.js";
+
 export class BridgeWebSocketServer {
+  private readonly codexVoiceCalls = new CodexVoiceCalls();
 
   private wss: WebSocketServer;
   sessionManager: SessionManager;
@@ -1525,11 +1532,22 @@ export class BridgeWebSocketServer {
       return;
     }
 
+    if ((msg.type === "start" || msg.type === "resume_session") && msg.accountServer &&
+        (msg.provider !== "codex" || !enabledAccountServers().includes(msg.accountServer))) {
+      if (msg.type === "resume_session") {
+        this.sendResumeFailed(ws, { provider: msg.provider ?? "claude", sourceSessionId: msg.sessionId,
+          projectPath: msg.projectPath, resumeRequestId: msg.resumeRequestId });
+      }
+      this.send(ws, { type: "error", sessionId: msg.sessionId,
+        requestId: msg.type === "start" ? msg.requestId : msg.resumeRequestId,
+        message: "The selected Codex account server is unavailable on this Bridge." });
+      return;
+    }
     const incomingSessionId = extractSessionIdFromClientMessage(msg);
     const isActiveRuntimeSession =
       incomingSessionId != null &&
       this.sessionManager.get(incomingSessionId) != null;
-    if (incomingSessionId && isActiveRuntimeSession) {
+    if (incomingSessionId && isActiveRuntimeSession && msg.type !== "codex_voice_start" && msg.type !== "codex_voice_stop") {
       recordDebugEvent(this, incomingSessionId, {
         direction: "incoming",
         channel: "ws",
@@ -1698,6 +1716,22 @@ export class BridgeWebSocketServer {
         await handleGetDebugBundle(this, msg, ws);
         break;
 
+      case "codex_voice_start":
+      case "codex_voice_stop": {
+        const session = this.sessionManager.get(msg.sessionId);
+        if (!(session?.process instanceof CodexProcess)) {
+          this.send(ws, { type: "codex_voice_event", sessionId: msg.sessionId, callId: msg.callId, event: "error", value: "Open a Codex session first." });
+          break;
+        }
+        if (msg.type === "codex_voice_stop") this.codexVoiceCalls.stop(ws, session.process, msg.callId);
+        else await this.codexVoiceCalls.start(ws, msg.sessionId, msg.callId, session.process, msg.sdp);
+        break;
+      }
+      case "codex_account_usage": {
+        if (!enabledAccountServers().includes(msg.accountServer)) throw new Error("Unknown Codex account server");
+        this.send(ws, { type: "codex_account_usage", accountServer: msg.accountServer, usage: await fetchAccountUsage(msg.accountServer) });
+        break;
+      }
       case "get_usage":
         await handleGetUsage(this, msg, ws);
         break;
@@ -2055,6 +2089,7 @@ export class BridgeWebSocketServer {
       forkSession: msg.forkSession ?? false,
       persistSession: msg.persistSession,
       profile: msg.profile,
+      accountServer: msg.accountServer,
       modelReasoningEffort: msg.modelReasoningEffort,
       serviceTier: msg.serviceTier,
       networkAccessEnabled: msg.networkAccessEnabled,
@@ -2221,6 +2256,7 @@ export class BridgeWebSocketServer {
     operationId: string,
     message: string,
     errorCode?: string,
+    writerServer?: AccountServer,
   ): void {
     const operation = this.resumeOperations.get(key);
     if (!operation || operation.id !== operationId) return;
@@ -2243,6 +2279,7 @@ export class BridgeWebSocketServer {
           ? { requestId: operation.resumeRequestId }
           : {}),
         ...(errorCode ? { errorCode } : {}),
+        ...(writerServer ? { writerServer } : {}),
       });
     }
   }
@@ -2469,6 +2506,8 @@ export class BridgeWebSocketServer {
       codexModelServiceTiers: this.codexModelServiceTiers,
       codexModelServiceTierMetadata: this.codexModelServiceTierMetadata,
       codexProfiles: this.codexProfiles,
+      codexAccountServers: enabledAccountServers(),
+      codexVoiceWebRtc: true,
       defaultCodexProfile: this.defaultCodexProfile,
       codexAutoReviewDisabled: this.codexAutoReviewDisabled,
       bridgeVersion: getPackageVersion(),
@@ -2495,6 +2534,8 @@ export class BridgeWebSocketServer {
       codexModelServiceTiers: this.codexModelServiceTiers,
       codexModelServiceTierMetadata: this.codexModelServiceTierMetadata,
       codexProfiles: this.codexProfiles,
+      codexAccountServers: enabledAccountServers(),
+      codexVoiceWebRtc: true,
       defaultCodexProfile: this.defaultCodexProfile,
       codexAutoReviewDisabled: this.codexAutoReviewDisabled,
       bridgeVersion: getPackageVersion(),
@@ -2907,7 +2948,18 @@ export class BridgeWebSocketServer {
   private async loadAllCodexThreads(
     onPage: (page: { data: CodexThreadSummary[]; nextCursor: string | null }) => void,
   ): Promise<void> {
-    const process = await this.createStandaloneCodexProcess(undefined);
+    const accounts = enabledAccountServers();
+    const results = await Promise.allSettled((accounts.length ? accounts : [undefined]).map(
+      (account) => this.loadAccountThreads(onPage, account),
+    ));
+    if (results.every(result => result.status === "rejected")) throw results[0].reason;
+  }
+
+  private async loadAccountThreads(
+    onPage: (page: { data: CodexThreadSummary[]; nextCursor: string | null }) => void,
+    account?: AccountServer,
+  ): Promise<void> {
+    const process = await this.createStandaloneCodexProcess(undefined, account);
     try {
       let cursor: string | null | undefined;
       do {
@@ -3289,9 +3341,28 @@ export class BridgeWebSocketServer {
   private async listRecentCodexThreads(
     msg: Extract<ClientMessage, { type: "list_recent_sessions" }>,
   ): Promise<{ sessions: unknown[]; hasMore: boolean }> {
+    const accounts = enabledAccountServers();
+    if (!accounts.length) return this.listAccountThreadPage(msg);
+    const offset = msg.offset ?? 0;
+    const limit = msg.limit ?? 20;
+    const firstPages = await Promise.allSettled(accounts.map(account =>
+      this.listAccountThreadPage({ ...msg, offset: 0, limit: offset + limit }, account),
+    ));
+    const pages = firstPages.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    if (!pages.length) throw new Error("No Codex account server returned a thread list");
+    const newestFirst = pages.flatMap(page => page.sessions)
+      .sort((a, b) => recentSessionModifiedTime(b) - recentSessionModifiedTime(a));
+    const merged = mergeRecentSessionPages(newestFirst);
+    return { sessions: merged.slice(offset, offset + limit), hasMore: merged.length > offset + limit || pages.some(page => page.hasMore) };
+  }
+
+  private async listAccountThreadPage(
+    msg: Extract<ClientMessage, { type: "list_recent_sessions" }>,
+    account?: AccountServer,
+  ): Promise<{ sessions: unknown[]; hasMore: boolean }> {
     const limit = msg.limit ?? 20;
     const offset = msg.offset ?? 0;
-    const process = await this.createStandaloneCodexProcess(msg.projectPath);
+    const process = await this.createStandaloneCodexProcess(msg.projectPath, account);
 
     try {
       const archivedIds = this.archiveStore.archivedIds();
@@ -3349,10 +3420,21 @@ export class BridgeWebSocketServer {
     }
   }
 
+  async findWriterServer(threadId: string): Promise<AccountServer | undefined> {
+    const profiles = enabledAccountServers();
+    const loaded = await Promise.allSettled(profiles.map(async (profile) => {
+      const proc = await this.createStandaloneCodexProcess(undefined, profile);
+      try { return await proc.hasLoadedThread(threadId); }
+      finally { proc.stop(); }
+    }));
+    return profiles.find((_, i) => loaded[i].status === "fulfilled" && loaded[i].value);
+  }
+
   async createStandaloneCodexProcess(
     projectPath?: string,
+    accountServer?: AccountServer,
   ): Promise<CodexProcess> {
-    const proc = new CodexProcess();
+    const proc = new CodexProcess(undefined, accountServer);
     try {
       await proc.initializeOnly(projectPath ?? process.cwd());
       return proc;

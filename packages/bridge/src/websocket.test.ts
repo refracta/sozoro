@@ -14331,6 +14331,7 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
 
     expect((bridge as any).createStandaloneCodexProcess).toHaveBeenCalledWith(
       "/tmp/project-codex",
+      undefined, // Use the configured default account when none is selected.
     );
     expect(stop).toHaveBeenCalledTimes(1);
     expect(getCodexSessionIndexMetadataMock).toHaveBeenCalledWith([

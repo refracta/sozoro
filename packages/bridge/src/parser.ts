@@ -243,7 +243,12 @@ export interface MediaAttachmentSummary {
   size?: number;
 }
 
+import { isAccountServer, type AccountServer } from "./codex-account-server.js";
+
 export type ClientMessage =
+  | { type: "codex_voice_start"; sessionId: string; callId: string; sdp: string }
+  | { type: "codex_voice_stop"; sessionId: string; callId: string }
+  | { type: "codex_account_usage"; accountServer: AccountServer }
   | {
       type: "client_capabilities";
       appVersion?: string;
@@ -258,6 +263,7 @@ export type ClientMessage =
     }
   | {
       type: "start";
+      accountServer?: AccountServer;
       projectPath: string;
       initialPrompt?: string;
       provider?: Provider;
@@ -497,6 +503,7 @@ export type ClientMessage =
     }
   | {
       type: "resume_session";
+      accountServer?: AccountServer;
       sessionId: string;
       projectPath: string;
       permissionMode?: PermissionMode;
@@ -735,6 +742,7 @@ export type ClientMessage =
     }
   | {
       type: "get_usage";
+      accountServer?: AccountServer;
       /**
        * Also read Antigravity's plan quota anew. Clients send it only when a
        * person asks for a refresh; without it the last reading is returned.
@@ -2224,6 +2232,7 @@ const GALLERY_MAX_REQUEST_ID_LENGTH = 128;
 export function parseClientMessage(data: string): ClientMessage | null {
   try {
     const msg = JSON.parse(data) as Record<string, unknown>;
+    if (msg.accountServer !== undefined && !isAccountServer(msg.accountServer)) return null;
     if (!msg.type || typeof msg.type !== "string") return null;
     if (
       msg.requestId !== undefined &&
@@ -3128,6 +3137,14 @@ export function parseClientMessage(data: string): ClientMessage | null {
           typeof msg.includeDiff !== "boolean"
         )
           return null;
+        break;
+      case "codex_voice_start":
+      case "codex_voice_stop":
+        if (typeof msg.sessionId !== "string" || typeof msg.callId !== "string" || msg.callId.length > 100) return null;
+        if (msg.type === "codex_voice_start" && (typeof msg.sdp !== "string" || !msg.sdp.startsWith("v=0") || msg.sdp.length > 131072)) return null;
+        break;
+      case "codex_account_usage":
+        if (!isAccountServer(msg.accountServer)) return null;
         break;
       case "get_usage":
         if (!isOptionalBoolean(msg.refreshAntigravity)) return null;

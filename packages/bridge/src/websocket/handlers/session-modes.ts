@@ -322,7 +322,7 @@ export async function handleSetPermissionMode(
       };
     }
 
-    getCodexThreadHistory(server, threadId, effectiveProjectPath)
+    getCodexThreadHistory(server, threadId, effectiveProjectPath, oldSettings.accountServer)
       .then((pastMessages) => {
         const newId = server.sessionManager.create(
           effectiveProjectPath,
@@ -641,6 +641,7 @@ export async function handleSetSandboxMode(
         : undefined,
       "codex",
       withCodexAutoReviewPolicy(server, {
+        accountServer: oldSettings.accountServer,
         approvalPolicy: oldSettings.approvalPolicy as
           | "never"
           | "on-request"
@@ -735,7 +736,8 @@ export async function handleSetSandboxMode(
         "codex",
         withCodexAutoReviewPolicy(server, {
           threadId,
-          approvalPolicy: oldSettings.approvalPolicy as
+          accountServer: oldSettings.accountServer,
+        approvalPolicy: oldSettings.approvalPolicy as
             | "never"
             | "on-request"
             | undefined,
