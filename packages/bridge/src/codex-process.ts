@@ -20,7 +20,7 @@ import {
   type CodexTransport,
 } from "./codex-transport.js";
 import type { SessionEnvResolver } from "./session-shell-env.js";
-import { compactCodexHistoryItem } from "./codex-history.js";
+import { compactCodexHistoryItem, codexVoiceSegment, isRealtimeTailFlush } from "./codex-history.js";
 import { codexThreadToSessionHistory } from "./sessions-index.js";
 import { codexCliJoinTarget } from "./codex-app-server-config.js";
 import {
@@ -747,8 +747,18 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
 
   async readThread(
     threadId: string,
-    includeTurns = true,
+    includeTurns: boolean | "timeline" = true,
   ): Promise<Record<string, unknown>> {
+    if (includeTurns === "timeline") {
+      try {
+        return { id: threadId, turns: await this.readDisplayTimeline(threadId) };
+      } catch (error) {
+        if (error instanceof CodexRpcError && error.code === -32600 &&
+            error.message.includes("is not materialized yet")) return { id: threadId, turns: [] };
+        // Servers predating realtime timelines still expose ordinary turn history.
+        if (!(error instanceof CodexRpcError) || error.code !== -32601) throw error;
+      }
+    }
     const response = (await this.request("thread/read", {
       threadId,
       includeTurns: false,
@@ -830,6 +840,42 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       }
     }
     return legacyThread;
+  }
+
+  /** A display-only projection. Editing and forking always read actual turns. */
+  private async readDisplayTimeline(threadId: string): Promise<Record<string, unknown>[]> {
+    const timing = new Map<string, { startedAt?: number; completedAt?: number }>();
+    const rows: { position: number; turnId?: string; item: Record<string, unknown> }[] = [];
+    let retainedChars = 0;
+    await this.readHistoryPages("thread/timeline/list", { threadId, limit: 10 }, entries => {
+      for (const raw of entries) {
+        const entry = asRecord(raw);
+        if (!entry || typeof entry.position !== "number") throw new Error("Invalid Codex timeline entry");
+        const turnId = typeof entry.turnId === "string" ? entry.turnId : undefined;
+        if (turnId && (entry.type === "turnStarted" || entry.type === "turnCompleted")) {
+          const time = timing.get(turnId) ?? {};
+          if (typeof entry.startedAt === "number") time.startedAt = entry.startedAt;
+          if (typeof entry.completedAt === "number") time.completedAt = entry.completedAt;
+          if (!timing.has(turnId)) {
+            retainedChars += turnId.length + 64;
+            this.checkHistorySize(retainedChars);
+          }
+          timing.set(turnId, time);
+          continue;
+        }
+        const item = asRecord(entry.item);
+        if (!item || (entry.type !== "item" && !(entry.type === "realtime" && item.type === "transcriptSegment"))) continue;
+        const compacted = compactCodexHistoryItem(item);
+        retainedChars += compacted.chars + 64;
+        this.checkHistorySize(retainedChars);
+        rows.push({ position: entry.position, turnId, item: compacted.item });
+      }
+    });
+    // The server pages backwards, with ascending positions within each page.
+    return rows.sort((a, b) => a.position - b.position).map(({ turnId, item }) => ({
+      ...(turnId ? timing.get(turnId) : typeof item.observedAtMs === "number" ? { startedAt: item.observedAtMs / 1000 } : {}),
+      items: [item],
+    }));
   }
 
   private checkHistorySize(chars: number): void {
@@ -3226,6 +3272,16 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
   ): void {
     if (method.startsWith("thread/realtime/")) {
       if (params.threadId !== this._threadId || !this._threadId) return;
+      if (method === "thread/realtime/item/completed") {
+        const voice = codexVoiceSegment(asRecord(params.item));
+        if (voice?.role === "user") this.emitMessage({
+          type: "user_input", text: voice.text, userMessageUuid: voice.uuid,
+        });
+        if (voice?.role === "assistant") this.emitMessage({
+          type: "assistant", messageUuid: voice.uuid,
+          message: { id: voice.uuid, role: "assistant", content: [{ type: "text", text: voice.text }], model: this.getMessageModel() },
+        });
+      }
       if (method === "thread/realtime/sdp" && typeof params.sdp === "string") this.emit("voice", "sdp", params.sdp);
       if (method === "thread/realtime/error") this.emit("voice", "error", String(params.message ?? "Voice call failed"));
       if (method === "thread/realtime/closed") this.emit("voice", "closed");
@@ -3984,7 +4040,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       case "usermessage":
       case "userinput": {
         const text = extractUserText(item);
-        if (!text) return;
+        if (!text || isRealtimeTailFlush(text)) return;
         this.emitMessage({
           type: "user_input",
           text,

@@ -2472,6 +2472,7 @@
   "codexVoiceTitle": "Codex 音声通話",
   "codexVoiceTalk": "Codex と話す",
   "codexVoiceConnecting": "接続中…",
+  "codexVoiceActive": "音声通話中",
   "codexVoiceEnd": "通話を終了",
   "codexVoiceEnded": "通話が終了しました。",
   "codexVoiceLost": "音声接続が切れました。",

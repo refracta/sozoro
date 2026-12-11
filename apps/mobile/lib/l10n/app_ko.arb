@@ -2111,6 +2111,7 @@
   "codexVoiceTitle": "Codex 음성 대화",
   "codexVoiceTalk": "Codex와 대화하기",
   "codexVoiceConnecting": "연결 중…",
+  "codexVoiceActive": "음성 통화 중",
   "codexVoiceEnd": "통화 종료",
   "codexVoiceEnded": "통화를 종료했어요.",
   "codexVoiceLost": "음성 연결이 끊겼어요.",

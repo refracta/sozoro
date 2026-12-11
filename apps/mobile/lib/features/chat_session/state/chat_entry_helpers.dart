@@ -114,6 +114,9 @@ int userEntryMatchIndex(
       if (entry.status != MessageStatus.failed) return i;
       continue;
     }
+    if (isCodexVoiceMessageId(messageUuid) ||
+        isCodexVoiceMessageId(entry.messageUuid))
+      continue;
     // Claude may acknowledge delivery before echoing the provider UUID.
     // Match that local entry once, but never collapse distinct known turns.
     final awaitingProviderUuid =

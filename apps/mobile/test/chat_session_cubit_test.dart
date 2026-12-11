@@ -2610,6 +2610,50 @@ void main() {
     );
 
     test(
+      'preserves repeated voice segments and deduplicates replay by ID',
+      () async {
+        final cubit = createCubit('s1', provider: Provider.codex);
+        addTearDown(cubit.close);
+        for (final id in ['one', 'two', 'two']) {
+          mockBridge.emitMessage(
+            UserInputMessage(
+              text: 'same',
+              userMessageUuid: 'codex:voice:u-$id',
+            ),
+            sessionId: 's1',
+          );
+          mockBridge.emitMessage(
+            AssistantServerMessage(
+              messageUuid: 'codex:voice:a-$id',
+              message: AssistantMessage(
+                id: 'codex:voice:a-$id',
+                role: 'assistant',
+                content: [const TextContent(text: 'same reply')],
+                model: 'codex',
+              ),
+            ),
+            sessionId: 's1',
+          );
+        }
+        await Future<void>.delayed(Duration.zero);
+        final users = cubit.state.entries.whereType<UserChatEntry>();
+        expect(users.map((e) => e.messageUuid), [
+          'codex:voice:u-one',
+          'codex:voice:u-two',
+        ]);
+        expect(cubit.rewindableUserMessages, isEmpty);
+        final assistants = cubit.state.entries
+            .whereType<ServerChatEntry>()
+            .map((e) => e.message)
+            .whereType<AssistantServerMessage>();
+        expect(assistants.map((m) => m.messageUuid), [
+          'codex:voice:a-one',
+          'codex:voice:a-two',
+        ]);
+      },
+    );
+
+    test(
       'duplicate codex UUID user_input does not add a second entry',
       () async {
         final cubit = createCubit('s1', provider: Provider.codex);

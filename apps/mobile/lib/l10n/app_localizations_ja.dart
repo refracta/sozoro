@@ -5850,6 +5850,9 @@ class AppLocalizationsJa extends AppLocalizations {
   String get codexVoiceConnecting => '接続中…';
 
   @override
+  String get codexVoiceActive => '音声通話中';
+
+  @override
   String get codexVoiceEnd => '通話を終了';
 
   @override

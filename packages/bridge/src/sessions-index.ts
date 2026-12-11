@@ -1,3 +1,4 @@
+import { codexVoiceSegment, isCodexVoiceUuid, isRealtimeTailFlush } from "./codex-history.js";
 import {
   cleanClaudeCompactSummary,
   normalizeClaudeCompactMetadata,
@@ -1707,6 +1708,20 @@ function parseCodexSessionJsonl(raw: string, fallbackSessionId: string): CodexSe
       modified = timestamp;
     }
 
+    if (entry.type === "realtime_item") {
+      const voice = codexVoiceSegment(asObject(entry.payload));
+      if (voice) {
+        hasMessages = true;
+        if (voice.role === "user") {
+          if (!firstPrompt) firstPrompt = voice.text;
+          lastPrompt = voice.text;
+        } else {
+          lastAssistantText = voice.text;
+        }
+      }
+      continue;
+    }
+
     if (entry.type === "session_meta") {
       const payload = entry.payload as Record<string, unknown> | undefined;
       if (payload) {
@@ -1799,6 +1814,7 @@ function parseCodexSessionJsonl(raw: string, fallbackSessionId: string): CodexSe
         payload?.type === "user_message" &&
         typeof payload.message === "string"
       ) {
+        if (isRealtimeTailFlush(payload.message)) continue;
         hasMessages = true;
         if (!firstPrompt) firstPrompt = payload.message;
         lastPrompt = payload.message;
@@ -1903,6 +1919,7 @@ function hasCodexUserMessage(raw: string): boolean {
       continue;
     }
     const payload = entry.payload as Record<string, unknown> | undefined;
+    if (entry.type === "realtime_item" && codexVoiceSegment(payload)?.role === "user") return true;
     if (
       entry.type === "event_msg"
       && payload?.type === "user_message"
@@ -3052,6 +3069,11 @@ export function codexThreadToSessionHistory(
       const itemTimestamp = turnCompletedAt ?? turnStartedAt;
 
       switch (item.type) {
+        case "transcriptSegment": {
+          const voice = codexVoiceSegment(item);
+          if (voice) appendTextMessage(messages, voice.role, voice.text, itemTimestamp, voice.uuid);
+          break;
+        }
         case "userMessage": {
           const { text, imageCount, imagePaths, imageBase64 } =
             codexUserInputTextAndImages(item.content);
@@ -3061,7 +3083,7 @@ export function codexThreadToSessionHistory(
               : imageCount > 0
                 ? `[Image attached${imageCount > 1 ? ` x${imageCount}` : ""}]`
                 : "";
-          if (displayText.trim().length === 0) break;
+          if (displayText.trim().length === 0 || isRealtimeTailFlush(displayText)) break;
           userTurnOrdinal += 1;
           messages.push({
             role: "user",
@@ -3336,7 +3358,7 @@ function appendTextMessage(
 }
 
 function countCodexUserTurns(messages: SessionHistoryMessage[]): number {
-  return messages.filter((message) => message.role === "user" && !message.isMeta)
+  return messages.filter((message) => message.role === "user" && !message.isMeta && !isCodexVoiceUuid(message.uuid))
     .length;
 }
 
@@ -3348,7 +3370,7 @@ function applyCodexThreadRollback(
 
   const userIndices = messages
     .map((message, index) =>
-      message.role === "user" && !message.isMeta ? index : -1,
+      message.role === "user" && !message.isMeta && !isCodexVoiceUuid(message.uuid) ? index : -1,
     )
     .filter((index) => index >= 0);
   if (userIndices.length === 0) return;
@@ -3587,7 +3609,8 @@ function normalizeCodexMcpResult(result: unknown): {
 function isCodexInjectedUserContext(text: string): boolean {
   const normalized = text.trimStart();
   return (
-    normalized.startsWith("# AGENTS.md instructions for ")
+    isRealtimeTailFlush(normalized)
+    || normalized.startsWith("# AGENTS.md instructions for ")
     || normalized.startsWith("<environment_context>")
     || normalized.startsWith("<permissions instructions>")
     || normalized.startsWith("<collaboration_mode>")
@@ -4557,6 +4580,12 @@ export async function getCodexSessionHistory(
 
     const entryTimestamp = entry.timestamp as string | undefined;
 
+    if (entry.type === "realtime_item") {
+      const voice = codexVoiceSegment(asObject(entry.payload));
+      if (voice) appendTextMessage(messages, voice.role, voice.text, entryTimestamp, voice.uuid);
+      continue;
+    }
+
     if (entry.type === "event_msg") {
       const payload = asObject(entry.payload);
       if (!payload) continue;
@@ -4572,6 +4601,7 @@ export async function getCodexSessionHistory(
 
       if (payload.type === "user_message") {
         const rawMessage = typeof payload.message === "string" ? payload.message : "";
+        if (isRealtimeTailFlush(rawMessage)) continue;
         const images = Array.isArray(payload.images) ? payload.images.length : 0;
         const localImages = Array.isArray(payload.local_images)
           ? payload.local_images.length

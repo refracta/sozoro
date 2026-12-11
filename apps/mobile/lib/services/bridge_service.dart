@@ -49,8 +49,13 @@ class BridgeService implements BridgeServiceBase {
         !isConnected ||
         !(_protocolCompatibility?.isCompatible ?? false))
       return false;
-    channel.sink.add(jsonEncode(message));
-    return true;
+    try {
+      channel.sink.add(jsonEncode(message));
+      return true;
+    } on StateError {
+      // The socket can close between the connection check and sink.add.
+      return false;
+    }
   }
 
   void refreshAccountUsage() {

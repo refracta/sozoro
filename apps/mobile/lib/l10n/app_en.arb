@@ -2244,6 +2244,7 @@
   "codexVoiceTitle": "Codex Voice",
   "codexVoiceTalk": "Talk to Codex",
   "codexVoiceConnecting": "Connecting…",
+  "codexVoiceActive": "Voice call in progress",
   "codexVoiceEnd": "End call",
   "codexVoiceEnded": "Call ended.",
   "codexVoiceLost": "Voice disconnected.",

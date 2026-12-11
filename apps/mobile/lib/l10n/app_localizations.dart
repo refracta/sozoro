@@ -10817,6 +10817,12 @@ abstract class AppLocalizations {
   /// **'接続中…'**
   String get codexVoiceConnecting;
 
+  /// No description provided for @codexVoiceActive.
+  ///
+  /// In ja, this message translates to:
+  /// **'音声通話中'**
+  String get codexVoiceActive;
+
   /// No description provided for @codexVoiceEnd.
   ///
   /// In ja, this message translates to:

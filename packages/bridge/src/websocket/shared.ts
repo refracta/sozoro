@@ -1,3 +1,4 @@
+import { isCodexVoiceUuid } from "../codex-history.js";
 import { extname } from "node:path";
 import { WebSocket } from "ws";
 import type { SessionInfo } from "../session.js";
@@ -241,6 +242,7 @@ export function countCodexUserTurnsInSession(session: SessionInfo): number {
   let maxOrdinal = 0;
 
   const observe = (uuid?: string): void => {
+    if (isCodexVoiceUuid(uuid)) return;
     count += 1;
     const ordinal = parseCodexUserTurnOrdinal(uuid);
     if (ordinal !== null) {
@@ -322,6 +324,7 @@ export function buildCodexHistoryPrefix(
     if (reachedEnd || !message || typeof message !== "object") return;
     const item = message as SessionHistoryMessage;
     if (item.role === "user" && item.isMeta !== true) {
+      if (isCodexVoiceUuid(item.uuid)) { messages.push({ ...item }); return; }
       userOrdinal += 1;
       if (userOrdinal > targetOrdinal) {
         reachedEnd = true;
@@ -344,7 +347,7 @@ export function buildCodexHistoryPrefix(
     if (message.type === "user_input") {
       if (message.isMeta === true) continue;
       const userInput = message as typeof message & { timestamp?: string };
-      userOrdinal += 1;
+      if (!isCodexVoiceUuid(userInput.userMessageUuid)) userOrdinal += 1;
       if (userOrdinal > targetOrdinal) break;
       messages.push({
         role: "user",
@@ -370,7 +373,7 @@ export function buildCodexHistoryPrefix(
 }
 
 export function countCodexHistoryUserTurns(messages: SessionHistoryMessage[]): number {
-  return messages.filter((message) => message.role === "user" && !message.isMeta)
+  return messages.filter((message) => message.role === "user" && !message.isMeta && !isCodexVoiceUuid(message.uuid))
     .length;
 }
 

@@ -5966,7 +5966,7 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
 
     expect(session.process.readThread).toHaveBeenCalledWith(
       "thr_codex_1",
-      true,
+      "timeline",
     );
     const sends = ws.send.mock.calls.map((c: unknown[]) =>
       JSON.parse(c[0] as string),
@@ -6143,7 +6143,7 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
 
     expect(session.process.readThread).toHaveBeenCalledWith(
       "thr_codex_legacy",
-      true,
+      "timeline",
     );
     const sends = ws.send.mock.calls.map((c: unknown[]) =>
       JSON.parse(c[0] as string),
@@ -6334,7 +6334,7 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
     expect(firstSession.process.readThread).not.toHaveBeenCalled();
     expect(secondSession.process.readThread).toHaveBeenCalledWith(
       "thr_codex_second",
-      true,
+      "timeline",
     );
     const sends = ws.send.mock.calls.map((c: unknown[]) =>
       JSON.parse(c[0] as string),

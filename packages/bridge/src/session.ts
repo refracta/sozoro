@@ -1,3 +1,4 @@
+import { isCodexVoiceUuid } from "./codex-history.js";
 import { currentGitBranch } from "./git-project-state.js";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -2235,6 +2236,7 @@ export class SessionManager {
       session.provider === "codex" &&
       msg.type === "user_input" &&
       !mergedUserInput &&
+      !isCodexVoiceUuid(msg.userMessageUuid) &&
       "userMessageUuid" in msg &&
       msg.userMessageUuid
     ) {
@@ -2304,7 +2306,7 @@ export class SessionManager {
   ): ServerMessage {
     if (session.provider !== "codex" || msg.type !== "user_input") return msg;
     const uuid = "userMessageUuid" in msg ? msg.userMessageUuid : undefined;
-    if (!uuid || isCodexUserTurnUuid(uuid)) return msg;
+    if (!uuid || isCodexUserTurnUuid(uuid) || isCodexVoiceUuid(uuid)) return msg;
     return {
       ...msg,
       userMessageUuid: this.codexUserTurnUuidForRawItem(session, uuid),
@@ -2335,6 +2337,8 @@ export class SessionManager {
     if (existingUuid && incomingUuid && existingUuid === incomingUuid) {
       return true;
     }
+
+    if (isCodexVoiceUuid(existingUuid) || isCodexVoiceUuid(incomingUuid)) return false;
 
     if (session.provider !== "codex" && !existingUuid && incomingUuid) {
       return true;
@@ -2426,6 +2430,7 @@ export class SessionManager {
     let userTurnCount = 0;
 
     const observe = (uuid?: string): void => {
+      if (isCodexVoiceUuid(uuid)) return;
       userTurnCount += 1;
       if (!isCodexUserTurnUuid(uuid)) return;
       const ordinal = Number(uuid.slice("codex:user-turn:".length));

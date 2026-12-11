@@ -1,3 +1,4 @@
+import { isCodexVoiceUuid } from "../codex-history.js";
 import { WebSocket } from "ws";
 import {
   MAX_HISTORY_PER_SESSION,
@@ -289,7 +290,7 @@ export function findCodexCanonicalMatchIndex(
     }
   }
 
-  if (!allowAssistantContentMatch || liveMessage.type !== "assistant") {
+  if (!allowAssistantContentMatch || liveMessage.type !== "assistant" || isCodexVoiceUuid(liveMessage.messageUuid)) {
     return -1;
   }
   const liveContent = historyValueKey(liveMessage.message.content);
@@ -298,6 +299,7 @@ export function findCodexCanonicalMatchIndex(
     if (canonicalMessage.type === "user_input") break;
     if (
       canonicalMessage.type === "assistant" &&
+      !isCodexVoiceUuid(canonicalMessage.messageUuid) &&
       historyValueKey(canonicalMessage.message.content) === liveContent
     ) {
       return index;
@@ -646,7 +648,7 @@ export async function getCodexThreadHistoryFromRpc(
     activeProcess ?? (await server.createStandaloneCodexProcess(projectPath));
   const isStandalone = process !== activeProcess;
   try {
-    const thread = await process.readThread(threadId, true);
+    const thread = await process.readThread(threadId, "timeline");
     return codexThreadToSessionHistory(thread);
   } catch (err) {
     if (isCodexThreadNotMaterializedError(err)) return [];

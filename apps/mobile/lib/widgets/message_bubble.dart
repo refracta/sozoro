@@ -128,19 +128,18 @@ class ChatEntryWidget extends StatelessWidget {
               onRetry: onRetryMessage != null
                   ? () => onRetryMessage!(user)
                   : null,
-              onRewind: onRewindMessage != null && user.messageUuid != null
+              onRewind: onRewindMessage != null && user.canRewind
                   ? () => onRewindMessage!(user)
                   : null,
               onEdit:
                   onEditMessage != null &&
-                      user.messageUuid != null &&
+                      user.canRewind &&
                       user.imageCount == 0 &&
                       user.attachments.isEmpty &&
                       user.status == MessageStatus.sent
                   ? (text) => onEditMessage!(user, text)
                   : null,
-              onRestoreFiles:
-                  onRestoreFilesMessage != null && user.messageUuid != null
+              onRestoreFiles: onRestoreFilesMessage != null && user.canRewind
                   ? () => onRestoreFilesMessage!(user)
                   : null,
               imageUrls: user.imageUrls,
@@ -339,7 +338,11 @@ class ServerMessageWidget extends StatelessWidget {
         hiddenToolUseIds: hiddenToolUseIds,
         onFileTap: onFileTap,
         httpBaseUrl: httpBaseUrl,
-        onFork: onForkMessage != null ? () => onForkMessage!(msg) : null,
+        onFork:
+            onForkMessage != null &&
+                !isCodexVoiceMessageId(msg.messageUuid ?? msg.message.id)
+            ? () => onForkMessage!(msg)
+            : null,
         documentId: documentId,
         documentOrder: documentOrder,
       ),

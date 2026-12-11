@@ -52,3 +52,21 @@ function compactValue(value: unknown, depth: number): unknown {
   return Object.fromEntries(Object.entries(record)
     .map(([key, entry]) => [key, compactValue(entry, depth + 1)]));
 }
+
+const VOICE_PREFIX = "codex:voice:";
+
+export function isCodexVoiceUuid(value: string | undefined): boolean {
+  return value?.startsWith(VOICE_PREFIX) ?? false;
+}
+
+/** Canonical transcript IDs are independent of ordinary, rewindable user turns. */
+export function codexVoiceSegment(item: Record<string, unknown> | null | undefined) {
+  if (!item || (item.type !== "transcriptSegment" && item.type !== "transcript_segment") ||
+      (item.role !== "user" && item.role !== "assistant") || typeof item.id !== "string" ||
+      !item.id || typeof item.text !== "string" || !item.text.trim()) return null;
+  return { uuid: VOICE_PREFIX + item.id, role: item.role as "user" | "assistant", text: item.text };
+}
+
+export function isRealtimeTailFlush(text: string): boolean {
+  return /^\s*<realtime_delegation>\s*<source>transcript_tail_flush<\/source>[\s\S]*<\/realtime_delegation>\s*$/.test(text);
+}

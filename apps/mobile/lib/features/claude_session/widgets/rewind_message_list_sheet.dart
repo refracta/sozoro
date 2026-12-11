@@ -113,8 +113,7 @@ class UserMessageHistorySheet extends StatelessWidget {
                   itemBuilder: (context, index) {
                     // Show newest first
                     final msg = messages[messages.length - 1 - index];
-                    final canRewind =
-                        onRewindMessage != null && msg.messageUuid != null;
+                    final canRewind = onRewindMessage != null && msg.canRewind;
                     return _MessageTile(
                       message: msg,
                       index: messages.length - index,

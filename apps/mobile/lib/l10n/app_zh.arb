@@ -2251,6 +2251,7 @@
   "codexVoiceTitle": "Codex 语音通话",
   "codexVoiceTalk": "与 Codex 对话",
   "codexVoiceConnecting": "正在连接…",
+  "codexVoiceActive": "语音通话中",
   "codexVoiceEnd": "结束通话",
   "codexVoiceEnded": "通话已结束。",
   "codexVoiceLost": "语音连接已断开。",

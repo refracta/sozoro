@@ -8387,7 +8387,13 @@ class ServerChatEntry implements ChatEntry {
     : timestamp = timestamp ?? DateTime.now();
 }
 
+bool isCodexVoiceMessageId(String? id) =>
+    id?.startsWith('codex:voice:') == true;
+
 class UserChatEntry implements ChatEntry {
+  bool get canRewind =>
+      messageUuid != null && !isCodexVoiceMessageId(messageUuid);
+
   final String text;
   final String? sessionId;
   final String? clientMessageId;

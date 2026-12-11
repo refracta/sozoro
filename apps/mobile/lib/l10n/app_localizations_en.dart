@@ -6077,6 +6077,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get codexVoiceConnecting => 'Connecting…';
 
   @override
+  String get codexVoiceActive => 'Voice call in progress';
+
+  @override
   String get codexVoiceEnd => 'End call';
 
   @override

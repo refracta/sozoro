@@ -5780,6 +5780,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get codexVoiceConnecting => '正在连接…';
 
   @override
+  String get codexVoiceActive => '语音通话中';
+
+  @override
   String get codexVoiceEnd => '结束通话';
 
   @override

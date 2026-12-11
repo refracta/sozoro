@@ -1762,7 +1762,7 @@ void _showCodexRewindDialog(
 }) {
   final cubit = context.read<ChatSessionCubit>();
 
-  if (message.messageUuid == null) return;
+  if (!message.canRewind) return;
 
   showDialog<void>(
     context: context,
@@ -1817,7 +1817,7 @@ String? _previousUserUuidForAssistant(
   for (var i = index - 1; i >= 0; i--) {
     final entry = entries[i];
     if (entry is UserChatEntry &&
-        entry.messageUuid != null &&
+        entry.canRewind &&
         entry.messageUuid!.isNotEmpty) {
       return entry.messageUuid;
     }

@@ -48,6 +48,7 @@ import {
   normalizeCodexReasoningEffortForModel,
   parseCodexGoal,
 } from "./codex-process.js";
+import { codexThreadToSessionHistory } from "./sessions-index.js";
 import { stopManagedCodexAppServers } from "./codex-transport.js";
 
 const originalCodexAppServerEnv = {
@@ -2470,6 +2471,52 @@ describe("CodexProcess (app-server)", () => {
         message: "thread new is not materialized yet; thread/turns/list is unavailable before first user message",
       }));
     await expect(proc.readThread("new")).resolves.toEqual({ id: "new", turns: [] });
+  });
+
+  it("renders older timeline pages first and gives voice and typed input distinct identities", async () => {
+    const proc = new CodexProcess("linux");
+    const voice = (position: number, id: string, role: string) => ({
+      position, type: "realtime", item: { type: "transcriptSegment", id, role, text: "repeated" },
+    });
+    const typed = (position: number, text: string) => ({
+      position, type: "item", turnId: "turn", item: { type: "userMessage", content: [{ type: "text", text }] },
+    });
+    const request = vi.spyOn(proc as any, "request")
+      .mockResolvedValueOnce({ data: [voice(5, "a", "assistant"),
+        typed(7, "<realtime_delegation><source>transcript_tail_flush</source></realtime_delegation>"),
+        typed(8, "after")], nextCursor: "older" })
+      .mockResolvedValueOnce({ data: [typed(2, "before"), voice(3, "u", "user")], nextCursor: null });
+    const result = codexThreadToSessionHistory(await proc.readThread("thread", "timeline"));
+    expect(result.map(({ role, uuid }) => [role, uuid])).toEqual([
+      ["user", "codex:user-turn:1"], ["user", "codex:voice:u"],
+      ["assistant", "codex:voice:a"], ["user", "codex:user-turn:2"],
+    ]);
+    expect(request).toHaveBeenLastCalledWith("thread/timeline/list", { threadId: "thread", limit: 10, cursor: "older" });
+  });
+
+  it("forwards committed voice segments only once via the native session path", () => {
+    const proc = new CodexProcess("linux");
+    (proc as any)._threadId = "ours";
+    const messages = vi.fn();
+    proc.on("message", messages);
+    const item = { type: "transcriptSegment", id: "s", role: "user", text: "hello" };
+    for (const [method, threadId] of [
+      ["item/completed", "theirs"], ["item/started", "ours"],
+      ["transcript/done", "ours"], ["item/completed", "ours"],
+    ]) (proc as any).handleNotification("thread/realtime/" + method, { threadId, item });
+    expect(messages).toHaveBeenCalledExactlyOnceWith({
+      type: "user_input", text: "hello", userMessageUuid: "codex:voice:s",
+    });
+  });
+
+  it("uses ordinary history on servers without the timeline RPC", async () => {
+    const proc = new CodexProcess("linux");
+    vi.spyOn(proc as any, "request")
+      .mockRejectedValueOnce(new CodexRpcError("thread/timeline/list", { code: -32601 }))
+      .mockResolvedValueOnce({ thread: { id: "old" } })
+      .mockResolvedValueOnce({ data: [], nextCursor: null })
+      .mockResolvedValueOnce({ data: [], nextCursor: null });
+    expect(await proc.readThread("old", "timeline")).toEqual({ id: "old", turns: [] });
   });
 
   it("reads metadata without requesting turns", async () => {

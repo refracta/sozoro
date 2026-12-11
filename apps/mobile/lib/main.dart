@@ -13,6 +13,7 @@
 library;
 
 import 'dart:async';
+
 import 'dart:convert';
 
 import 'package:app_links/app_links.dart';
@@ -29,6 +30,7 @@ import 'core/app_bloc_observer.dart';
 import 'core/logger.dart';
 import 'l10n/app_localizations.dart';
 import 'l10n/app_localizations_delegates.dart';
+import 'features/codex_session/widgets/codex_voice_button.dart';
 import 'features/file_peek/playback/background_media_handler.dart';
 import 'features/session_list/state/session_list_cubit.dart';
 import 'features/session_list/workspace_shell_screen.dart';
@@ -728,7 +730,7 @@ class _CcpocketAppState extends State<CcpocketApp> with WidgetsBindingObserver {
             ),
             builder: (context, child) {
               final bridged = LegacyMaterialBridge(
-                child: child ?? const SizedBox.shrink(),
+                child: CodexVoiceHost(child: child ?? const SizedBox.shrink()),
               );
               final app = MacOSWindowChromeHost(
                 child: _AppDesktopShortcutsHost(

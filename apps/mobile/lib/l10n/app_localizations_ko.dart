@@ -5888,6 +5888,9 @@ class AppLocalizationsKo extends AppLocalizations {
   String get codexVoiceConnecting => '연결 중…';
 
   @override
+  String get codexVoiceActive => '음성 통화 중';
+
+  @override
   String get codexVoiceEnd => '통화 종료';
 
   @override

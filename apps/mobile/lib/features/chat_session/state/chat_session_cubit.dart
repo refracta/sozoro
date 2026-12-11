@@ -232,7 +232,10 @@ class ChatSessionCubit extends Cubit<ChatSessionState> {
   }, isBroadcast: true);
 
   String _nextOptimisticCodexUserTurnUuid() {
-    final userTurnCount = state.entries.whereType<UserChatEntry>().length;
+    final userTurnCount = state.entries
+        .whereType<UserChatEntry>()
+        .where((entry) => !isCodexVoiceMessageId(entry.messageUuid))
+        .length;
     return 'codex:user-turn:${userTurnCount + 1}';
   }
 
@@ -1737,6 +1740,8 @@ class ChatSessionCubit extends Cubit<ChatSessionState> {
     final bKey = entryStableKey(b);
     if (aKey != null && bKey != null && aKey == bKey) return true;
 
+    if (_isVoiceEntry(a) || _isVoiceEntry(b)) return false;
+
     if (allowWeakMatch) {
       final aWeakKey = _entryWeakKey(a);
       final bWeakKey = _entryWeakKey(b);
@@ -1755,6 +1760,15 @@ class ChatSessionCubit extends Cubit<ChatSessionState> {
     }
     return false;
   }
+
+  bool _isVoiceEntry(ChatEntry entry) => switch (entry) {
+    UserChatEntry(:final messageUuid) => isCodexVoiceMessageId(messageUuid),
+    ServerChatEntry(
+      message: AssistantServerMessage(:final messageUuid, :final message),
+    ) =>
+      isCodexVoiceMessageId(messageUuid ?? message.id),
+    _ => false,
+  };
 
   String? _entryWeakKey(ChatEntry entry) {
     if (entry is UserChatEntry) {
@@ -3073,7 +3087,7 @@ class ChatSessionCubit extends Cubit<ChatSessionState> {
   List<UserChatEntry> get rewindableUserMessages {
     return state.entries
         .whereType<UserChatEntry>()
-        .where((e) => e.messageUuid != null)
+        .where((e) => e.canRewind)
         .toList();
   }
 
