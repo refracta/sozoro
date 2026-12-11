@@ -122,7 +122,7 @@ export interface CodexAppMetadata {
   isEnabled: boolean;
 }
 
-/** Plugin metadata returned by the Codex `plugin/list` RPC. */
+/** Plugin metadata returned by the Codex `plugin/installed` RPC. */
 export interface CodexPluginMetadata {
   id: string;
   name: string;
@@ -386,7 +386,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
   private _skills: CodexSkillMetadata[] = [];
   /** Full app metadata from the last `app/list` response. */
   private _apps: CodexAppMetadata[] = [];
-  /** Full plugin metadata from the last `plugin/list` response. */
+  /** Full plugin metadata from the last `plugin/installed` response. */
   private _plugins: CodexPluginMetadata[] = [];
   /** Project path stored for re-fetching skills on `skills/changed`. */
   private _projectPath: string | null = null;
@@ -2617,7 +2617,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       });
       const pluginsRequest = requestOrNull<{
         marketplaces?: PluginMarketplaceRaw[];
-      }>("plugin/list", { cwds: [projectPath] });
+      }>("plugin/installed", { cwds: [projectPath] });
       let skillsReady = false;
 
       await Promise.all([

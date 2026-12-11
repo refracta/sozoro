@@ -5258,7 +5258,7 @@ describe("CodexProcess (app-server)", () => {
     expect(outgoingRequests(child).map((request) => request.method)).toEqual([
       "skills/list",
       "app/list",
-      "plugin/list",
+      "plugin/installed",
     ]);
 
     const skillsReq = await waitForOutgoingRequest(child, "skills/list");
@@ -5270,8 +5270,8 @@ describe("CodexProcess (app-server)", () => {
     expect(appsReq.method).toBe("app/list");
     emitRpc({ method: "app/list/updated", params: {} });
     emitRpc({ id: appsReq.id, result: { data: [] } });
-    const pluginsReq = await waitForOutgoingRequest(child, "plugin/list");
-    expect(pluginsReq.method).toBe("plugin/list");
+    const pluginsReq = await waitForOutgoingRequest(child, "plugin/installed");
+    expect(pluginsReq.method).toBe("plugin/installed");
     emitRpc({ id: pluginsReq.id, result: { marketplaces: [] } });
     await fetchPromise;
     await tick();
@@ -5297,9 +5297,9 @@ describe("CodexProcess (app-server)", () => {
     emitRpc({ id: refetchAppsReq.id, result: { data: [] } });
     const refetchPluginsReq = await waitForOutgoingRequest(
       child,
-      "plugin/list",
+      "plugin/installed",
     );
-    expect(refetchPluginsReq.method).toBe("plugin/list");
+    expect(refetchPluginsReq.method).toBe("plugin/installed");
     emitRpc({ id: refetchPluginsReq.id, result: { marketplaces: [] } });
     await tick();
 
@@ -5323,7 +5323,7 @@ describe("CodexProcess (app-server)", () => {
     ) as Promise<void>;
     const skillsReq = await waitForOutgoingRequest(child, "skills/list");
     const appsReq = await waitForOutgoingRequest(child, "app/list");
-    const pluginsReq = await waitForOutgoingRequest(child, "plugin/list");
+    const pluginsReq = await waitForOutgoingRequest(child, "plugin/installed");
 
     emitRpc({ id: skillsReq.id, result: { data: [] } });
     await tick();
@@ -5345,7 +5345,7 @@ describe("CodexProcess (app-server)", () => {
     proc.stop();
   });
 
-  it("emits installed enabled plugins from plugin/list as completion entities", async () => {
+  it("emits installed enabled plugins from plugin/installed as completion entities", async () => {
     const proc = new CodexProcess("linux");
     const child = new FakeChildProcess();
     fakeChildren.push(child);
@@ -5366,7 +5366,7 @@ describe("CodexProcess (app-server)", () => {
     emitRpc({ id: skillsReq.id, result: { data: [] } });
     const appsReq = await waitForOutgoingRequest(child, "app/list");
     emitRpc({ id: appsReq.id, result: { data: [] } });
-    const pluginsReq = await waitForOutgoingRequest(child, "plugin/list");
+    const pluginsReq = await waitForOutgoingRequest(child, "plugin/installed");
     emitRpc({
       id: pluginsReq.id,
       result: {
@@ -5437,7 +5437,7 @@ describe("CodexProcess (app-server)", () => {
     proc.stop();
   });
 
-  it("keeps skills and apps when plugin/list fails", async () => {
+  it("keeps skills and apps when plugin/installed fails", async () => {
     const proc = new CodexProcess("linux");
     const child = new FakeChildProcess();
     fakeChildren.push(child);
@@ -5499,7 +5499,7 @@ describe("CodexProcess (app-server)", () => {
         ],
       },
     });
-    const pluginsReq = await waitForOutgoingRequest(child, "plugin/list");
+    const pluginsReq = await waitForOutgoingRequest(child, "plugin/installed");
     emitRpc({
       id: pluginsReq.id,
       error: { code: -32601, message: "unknown method" },
