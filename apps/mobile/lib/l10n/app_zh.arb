@@ -2246,5 +2246,16 @@
   "antigravityPermissionsUnsupportedBody": "请更新 Bridge 以在应用中管理 Antigravity 权限规则。",
   "antigravityPermissionsErrorTitle": "无法加载 Antigravity 权限规则",
   "panoramaShow360": "以 360° 全景查看",
-  "panoramaShowFlat": "以普通图片查看"
+  "panoramaShowFlat": "以普通图片查看",
+  "codexAccountQuota": "Codex 账号 · 剩余额度",
+  "codexVoiceTitle": "Codex 语音通话",
+  "codexVoiceTalk": "与 Codex 对话",
+  "codexVoiceConnecting": "正在连接…",
+  "codexVoiceEnd": "结束通话",
+  "codexVoiceEnded": "通话已结束。",
+  "codexVoiceLost": "语音连接已断开。",
+  "codexVoiceTimeout": "语音连接超时。",
+  "codexWriterOnAccount": "对话已在 {account} 打开",
+  "codexContinueOnAccount": "使用 {account} 继续",
+  "codexAccountResumeHelp": "可以在当前打开此对话的账号上继续。若要使用所选的其他账号，请先在原账号上关闭对话。"
 }

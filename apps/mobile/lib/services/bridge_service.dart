@@ -14,6 +14,7 @@ import '../models/offline_pending_action.dart';
 import '../models/protocol_version.dart';
 import '../utils/network_endpoint.dart';
 import 'bridge_service_base.dart';
+import 'codex_accounts.dart';
 import 'session_pending_input_state.dart';
 import 'session_runtime_store.dart';
 import 'bridge_service_helpers.dart';
@@ -38,6 +39,26 @@ class SessionLinkResolveResult {
 }
 
 class BridgeService implements BridgeServiceBase {
+  final codexAccounts = CodexAccounts();
+  final _voiceEvents = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get codexVoiceEvents => _voiceEvents.stream;
+
+  bool sendCodexLive(Map<String, dynamic> message) {
+    final channel = _channel;
+    if (channel == null ||
+        !isConnected ||
+        !(_protocolCompatibility?.isCompatible ?? false))
+      return false;
+    channel.sink.add(jsonEncode(message));
+    return true;
+  }
+
+  void refreshAccountUsage() {
+    final account = codexAccounts.selected;
+    if (account != null)
+      sendCodexLive({'type': 'codex_account_usage', 'accountServer': account});
+  }
+
   void Function(ClientMessage message)? onOutgoingMessage;
   FutureOr<void> Function()? onDisconnect;
 
@@ -1039,6 +1060,10 @@ class BridgeService implements BridgeServiceBase {
     if (state == BridgeConnectionState.connected) {
       _hasConnectedToCurrentBridge = true;
     }
+    if (state != BridgeConnectionState.connected && codexAccounts.voice) {
+      _voiceEvents.add({'event': 'disconnected'});
+      codexAccounts.disconnected();
+    }
     _connectionState = state;
     _connectionController.add(state);
   }
@@ -1063,6 +1088,7 @@ class BridgeService implements BridgeServiceBase {
     final previousUrl = _lastUrl;
     final isBridgeSwitch =
         previousUrl != null && !sameBridgeTarget(previousUrl, url);
+    if (isBridgeSwitch) codexAccounts.announce(const [], false);
     final isReplacingSocket = _channel != null;
     _connectionEpoch++;
     _protocolCapabilities = const {};
@@ -1115,6 +1141,18 @@ class BridgeService implements BridgeServiceBase {
           if (epoch != _connectionEpoch) return;
           try {
             final json = jsonDecode(data as String) as Map<String, dynamic>;
+            if (json['type'] == 'usage_result' &&
+                json['accountServer'] != null &&
+                json['accountServer'] != codexAccounts.selected)
+              return;
+            if (json['type'] == 'codex_account_usage') {
+              codexAccounts.updateUsage(json);
+              return;
+            }
+            if (json['type'] == 'codex_voice_event') {
+              _voiceEvents.add(json);
+              return;
+            }
             ProtocolCompatibility? announcedCompatibility;
             if (json['type'] == 'session_list') {
               if (_deliveryHandshakeEpoch != epoch) {
@@ -1145,6 +1183,16 @@ class BridgeService implements BridgeServiceBase {
                 _applyDeliveryMode(supported: true);
               }
               return;
+            }
+            if (json['type'] == 'session_list') {
+              final ids =
+                  (json['codexAccountServers'] as List?)
+                      ?.whereType<String>()
+                      .toList() ??
+                  const <String>[];
+              final firstAnnouncement = !codexAccounts.voice && ids.isNotEmpty;
+              codexAccounts.announce(ids, json['codexVoiceWebRtc'] == true);
+              if (firstAnnouncement) scheduleMicrotask(refreshAccountUsage);
             }
             final msg = ServerMessage.fromJson(json);
             _clearDeliveredNonReplayableToolAction(msg, sessionId: sessionId);
@@ -2334,6 +2382,20 @@ class BridgeService implements BridgeServiceBase {
   void send(ClientMessage message) {
     if (_disposed) return;
     if (!_canSendCodexServiceTier(message)) return;
+    if ((message.type == 'start' ||
+            message.type == 'resume_session' ||
+            message.type == 'get_usage') &&
+        codexAccounts.selected != null) {
+      final payload = jsonDecode(message.toJson()) as Map<String, dynamic>;
+      if ((payload['provider'] == 'codex' || message.type == 'get_usage') &&
+          !payload.containsKey('accountServer')) {
+        payload['accountServer'] = codexAccounts.selected;
+        message = ClientMessage.raw(
+          payload,
+          originBridgeInstanceId: message.originBridgeInstanceId,
+        );
+      }
+    }
     message = _scopeInputToBridge(message);
     if (message.type == 'input' &&
         (_inputBridgeIdentity == null ||
@@ -5719,6 +5781,8 @@ class BridgeService implements BridgeServiceBase {
     _channel = null;
     _messageController.close();
     _taggedMessageController.close();
+    _voiceEvents.close();
+    codexAccounts.dispose();
     _connectionController.close();
     _authRejectionController.close();
     _sessionListController.close();

@@ -5766,4 +5766,42 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get panoramaShowFlat => '以普通图片查看';
+
+  @override
+  String get codexAccountQuota => 'Codex 账号 · 剩余额度';
+
+  @override
+  String get codexVoiceTitle => 'Codex 语音通话';
+
+  @override
+  String get codexVoiceTalk => '与 Codex 对话';
+
+  @override
+  String get codexVoiceConnecting => '正在连接…';
+
+  @override
+  String get codexVoiceEnd => '结束通话';
+
+  @override
+  String get codexVoiceEnded => '通话已结束。';
+
+  @override
+  String get codexVoiceLost => '语音连接已断开。';
+
+  @override
+  String get codexVoiceTimeout => '语音连接超时。';
+
+  @override
+  String codexWriterOnAccount(String account) {
+    return '对话已在 $account 打开';
+  }
+
+  @override
+  String codexContinueOnAccount(String account) {
+    return '使用 $account 继续';
+  }
+
+  @override
+  String get codexAccountResumeHelp =>
+      '可以在当前打开此对话的账号上继续。若要使用所选的其他账号，请先在原账号上关闭对话。';
 }

@@ -6063,4 +6063,42 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get panoramaShowFlat => 'View as flat image';
+
+  @override
+  String get codexAccountQuota => 'Codex account · quota remaining';
+
+  @override
+  String get codexVoiceTitle => 'Codex Voice';
+
+  @override
+  String get codexVoiceTalk => 'Talk to Codex';
+
+  @override
+  String get codexVoiceConnecting => 'Connecting…';
+
+  @override
+  String get codexVoiceEnd => 'End call';
+
+  @override
+  String get codexVoiceEnded => 'Call ended.';
+
+  @override
+  String get codexVoiceLost => 'Voice disconnected.';
+
+  @override
+  String get codexVoiceTimeout => 'Voice connection timed out.';
+
+  @override
+  String codexWriterOnAccount(String account) {
+    return 'Conversation open on $account';
+  }
+
+  @override
+  String codexContinueOnAccount(String account) {
+    return 'Use $account';
+  }
+
+  @override
+  String get codexAccountResumeHelp =>
+      'Continue on the account holding this conversation, or close it there first to use your selected account.';
 }

@@ -1,3 +1,4 @@
+import 'codex_account_picker.dart';
 import '../../../widgets/shortcut_tooltip.dart';
 
 import 'package:auto_route/auto_route.dart';
@@ -92,6 +93,7 @@ class SessionListSliverAppBar extends StatelessWidget {
             ),
       actions: [
         if (showActions) ...[
+          const CodexAccountPicker(),
           ShortcutTooltip(
             message: l.settings,
             shortcutId: 'open_settings',
@@ -240,6 +242,7 @@ class SessionListPaneHeader extends StatelessWidget {
                     child: MacOSWindowDragHandle(child: SizedBox.expand()),
                   ),
                 if (showActions) ...[
+                  const CodexAccountPicker(),
                   if (toggleSidebar != null && !chrome.useMacOSAdaptiveChrome)
                     _PaneHeaderActionButton(
                       key: const ValueKey('sidebar_toggle_button'),

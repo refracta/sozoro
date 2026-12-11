@@ -2106,5 +2106,16 @@
   "antigravityPermissionsUnsupportedBody": "앱에서 Antigravity 권한 규칙을 관리하려면 Bridge를 업데이트하세요.",
   "antigravityPermissionsErrorTitle": "Antigravity 권한 규칙을 불러올 수 없습니다",
   "panoramaShow360": "360° 파노라마로 보기",
-  "panoramaShowFlat": "일반 이미지로 보기"
+  "panoramaShowFlat": "일반 이미지로 보기",
+  "codexAccountQuota": "Codex 계정 · 남은 사용량",
+  "codexVoiceTitle": "Codex 음성 대화",
+  "codexVoiceTalk": "Codex와 대화하기",
+  "codexVoiceConnecting": "연결 중…",
+  "codexVoiceEnd": "통화 종료",
+  "codexVoiceEnded": "통화를 종료했어요.",
+  "codexVoiceLost": "음성 연결이 끊겼어요.",
+  "codexVoiceTimeout": "음성 연결 시간이 초과됐어요.",
+  "codexWriterOnAccount": "{account}에서 열려 있는 대화",
+  "codexContinueOnAccount": "{account}로 이어 쓰기",
+  "codexAccountResumeHelp": "지금 이 대화를 열고 있는 계정에서 이어 쓸 수 있어요. 선택한 다른 계정으로 이어 쓰려면 기존 계정에서 먼저 대화를 닫아 주세요."
 }

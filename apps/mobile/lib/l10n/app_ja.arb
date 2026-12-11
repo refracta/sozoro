@@ -2467,5 +2467,30 @@
   "antigravityPermissionsUnsupportedBody": "アプリから Antigravity の許可ルールを管理するには Bridge を更新してください。",
   "antigravityPermissionsErrorTitle": "Antigravity の許可ルールを読み込めませんでした",
   "panoramaShow360": "360°パノラマで見る",
-  "panoramaShowFlat": "通常の画像で見る"
+  "panoramaShowFlat": "通常の画像で見る",
+  "codexAccountQuota": "Codex アカウント・残りの使用枠",
+  "codexVoiceTitle": "Codex 音声通話",
+  "codexVoiceTalk": "Codex と話す",
+  "codexVoiceConnecting": "接続中…",
+  "codexVoiceEnd": "通話を終了",
+  "codexVoiceEnded": "通話が終了しました。",
+  "codexVoiceLost": "音声接続が切れました。",
+  "codexVoiceTimeout": "音声接続がタイムアウトしました。",
+  "codexWriterOnAccount": "{account} で開いている会話",
+  "@codexWriterOnAccount": {
+    "placeholders": {
+      "account": {
+        "type": "String"
+      }
+    }
+  },
+  "codexContinueOnAccount": "{account} で続ける",
+  "@codexContinueOnAccount": {
+    "placeholders": {
+      "account": {
+        "type": "String"
+      }
+    }
+  },
+  "codexAccountResumeHelp": "この会話を開いているアカウントで続けられます。選択中の別のアカウントで続けるには、先に元の会話を閉じてください。"
 }

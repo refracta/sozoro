@@ -2239,5 +2239,16 @@
   "panoramaShowFlat": "View as flat image",
   "@panoramaShowFlat": {
     "description": "Tooltip for the button that returns a 360° panorama to the regular image view"
-  }
+  },
+  "codexAccountQuota": "Codex account · quota remaining",
+  "codexVoiceTitle": "Codex Voice",
+  "codexVoiceTalk": "Talk to Codex",
+  "codexVoiceConnecting": "Connecting…",
+  "codexVoiceEnd": "End call",
+  "codexVoiceEnded": "Call ended.",
+  "codexVoiceLost": "Voice disconnected.",
+  "codexVoiceTimeout": "Voice connection timed out.",
+  "codexWriterOnAccount": "Conversation open on {account}",
+  "codexContinueOnAccount": "Use {account}",
+  "codexAccountResumeHelp": "Continue on the account holding this conversation, or close it there first to use your selected account."
 }

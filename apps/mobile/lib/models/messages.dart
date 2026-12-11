@@ -1423,6 +1423,7 @@ sealed class ServerMessage {
         authorization: json['authorization'] as String?,
       ),
       'error' => ErrorMessage(
+        writerServer: json['writerServer'] as String?,
         message: json['message'] as String,
         errorCode: json['errorCode'] as String?,
         protocolVersion: json['protocolVersion'] is int
@@ -2614,6 +2615,7 @@ class ResultMessage implements ServerMessage {
 }
 
 class ErrorMessage implements ServerMessage {
+  final String? writerServer;
   final String message;
   final String? errorCode;
   final int? protocolVersion;
@@ -2628,6 +2630,7 @@ class ErrorMessage implements ServerMessage {
   final int? offset;
 
   const ErrorMessage({
+    this.writerServer,
     required this.message,
     this.errorCode,
     this.protocolVersion,

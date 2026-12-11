@@ -674,6 +674,18 @@ class _SessionListScreenState extends State<SessionListScreen>
       if (msg is ErrorMessage && _matchesFailedResumeError(msg)) {
         _clearFailedResumeCorrelation();
         if (mounted) {
+          final owner = msg.writerServer;
+          final recent = context
+              .read<BridgeService>()
+              .recentSessions
+              .where(
+                (s) => s.sessionId == msg.sessionId && s.provider == "codex",
+              )
+              .firstOrNull;
+          if (owner != null && recent != null) {
+            unawaited(_offerWriterServer(owner, recent));
+            return;
+          }
           // A rejected resume never opens a chat screen, so this list is the
           // only place that can tell the user why the tap did nothing.
           final l = AppLocalizations.of(context);
@@ -1997,6 +2009,36 @@ class _SessionListScreenState extends State<SessionListScreen>
         _refresh();
       }
     });
+  }
+
+  Future<void> _offerWriterServer(String owner, RecentSession session) async {
+    final bridge = context.read<BridgeService>();
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(AppLocalizations.of(dialog).codexWriterOnAccount(owner)),
+        content: Text(AppLocalizations.of(dialog).codexAccountResumeHelp),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(AppLocalizations.of(dialog).cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(
+              AppLocalizations.of(dialog).codexContinueOnAccount(owner),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true ||
+        !mounted ||
+        !bridge.codexAccounts.servers.contains(owner))
+      return;
+    bridge.codexAccounts.select(owner);
+    bridge.refreshAccountUsage();
+    _resumeSession(session);
   }
 
   void _resumeSession(RecentSession session) async {

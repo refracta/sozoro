@@ -5874,4 +5874,42 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get panoramaShowFlat => '일반 이미지로 보기';
+
+  @override
+  String get codexAccountQuota => 'Codex 계정 · 남은 사용량';
+
+  @override
+  String get codexVoiceTitle => 'Codex 음성 대화';
+
+  @override
+  String get codexVoiceTalk => 'Codex와 대화하기';
+
+  @override
+  String get codexVoiceConnecting => '연결 중…';
+
+  @override
+  String get codexVoiceEnd => '통화 종료';
+
+  @override
+  String get codexVoiceEnded => '통화를 종료했어요.';
+
+  @override
+  String get codexVoiceLost => '음성 연결이 끊겼어요.';
+
+  @override
+  String get codexVoiceTimeout => '음성 연결 시간이 초과됐어요.';
+
+  @override
+  String codexWriterOnAccount(String account) {
+    return '$account에서 열려 있는 대화';
+  }
+
+  @override
+  String codexContinueOnAccount(String account) {
+    return '$account로 이어 쓰기';
+  }
+
+  @override
+  String get codexAccountResumeHelp =>
+      '지금 이 대화를 열고 있는 계정에서 이어 쓸 수 있어요. 선택한 다른 계정으로 이어 쓰려면 기존 계정에서 먼저 대화를 닫아 주세요.';
 }

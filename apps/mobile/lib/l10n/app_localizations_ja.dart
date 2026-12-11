@@ -5836,4 +5836,42 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get panoramaShowFlat => '通常の画像で見る';
+
+  @override
+  String get codexAccountQuota => 'Codex アカウント・残りの使用枠';
+
+  @override
+  String get codexVoiceTitle => 'Codex 音声通話';
+
+  @override
+  String get codexVoiceTalk => 'Codex と話す';
+
+  @override
+  String get codexVoiceConnecting => '接続中…';
+
+  @override
+  String get codexVoiceEnd => '通話を終了';
+
+  @override
+  String get codexVoiceEnded => '通話が終了しました。';
+
+  @override
+  String get codexVoiceLost => '音声接続が切れました。';
+
+  @override
+  String get codexVoiceTimeout => '音声接続がタイムアウトしました。';
+
+  @override
+  String codexWriterOnAccount(String account) {
+    return '$account で開いている会話';
+  }
+
+  @override
+  String codexContinueOnAccount(String account) {
+    return '$account で続ける';
+  }
+
+  @override
+  String get codexAccountResumeHelp =>
+      'この会話を開いているアカウントで続けられます。選択中の別のアカウントで続けるには、先に元の会話を閉じてください。';
 }

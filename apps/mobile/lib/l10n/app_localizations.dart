@@ -10792,6 +10792,72 @@ abstract class AppLocalizations {
   /// In ja, this message translates to:
   /// **'通常の画像で見る'**
   String get panoramaShowFlat;
+
+  /// No description provided for @codexAccountQuota.
+  ///
+  /// In ja, this message translates to:
+  /// **'Codex アカウント・残りの使用枠'**
+  String get codexAccountQuota;
+
+  /// No description provided for @codexVoiceTitle.
+  ///
+  /// In ja, this message translates to:
+  /// **'Codex 音声通話'**
+  String get codexVoiceTitle;
+
+  /// No description provided for @codexVoiceTalk.
+  ///
+  /// In ja, this message translates to:
+  /// **'Codex と話す'**
+  String get codexVoiceTalk;
+
+  /// No description provided for @codexVoiceConnecting.
+  ///
+  /// In ja, this message translates to:
+  /// **'接続中…'**
+  String get codexVoiceConnecting;
+
+  /// No description provided for @codexVoiceEnd.
+  ///
+  /// In ja, this message translates to:
+  /// **'通話を終了'**
+  String get codexVoiceEnd;
+
+  /// No description provided for @codexVoiceEnded.
+  ///
+  /// In ja, this message translates to:
+  /// **'通話が終了しました。'**
+  String get codexVoiceEnded;
+
+  /// No description provided for @codexVoiceLost.
+  ///
+  /// In ja, this message translates to:
+  /// **'音声接続が切れました。'**
+  String get codexVoiceLost;
+
+  /// No description provided for @codexVoiceTimeout.
+  ///
+  /// In ja, this message translates to:
+  /// **'音声接続がタイムアウトしました。'**
+  String get codexVoiceTimeout;
+
+  /// No description provided for @codexWriterOnAccount.
+  ///
+  /// In ja, this message translates to:
+  /// **'{account} で開いている会話'**
+  String codexWriterOnAccount(String account);
+
+  /// No description provided for @codexContinueOnAccount.
+  ///
+  /// In ja, this message translates to:
+  /// **'{account} で続ける'**
+  String codexContinueOnAccount(String account);
+
+  /// No description provided for @codexAccountResumeHelp.
+  ///
+  /// In ja, this message translates to:
+  /// **'この会話を開いているアカウントで続けられます。選択中の別のアカウントで続けるには、先に元の会話を閉じてください。'**
+  String get codexAccountResumeHelp;
 }
 
 class _AppLocalizationsDelegate

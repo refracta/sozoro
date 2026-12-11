@@ -5,6 +5,8 @@ import '../file_browser/file_browser_reference.dart';
 
 import 'dart:async';
 
+import 'widgets/codex_voice_button.dart';
+
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -1095,6 +1097,7 @@ class _CodexChatBody extends HookWidget {
                     inPlanMode: inPlanMode,
                   ),
                   actions: [
+                    CodexVoiceButton(sessionId: sessionId),
                     if (effectiveProjectPath != null)
                       ShortcutTooltip(
                         message: 'Explore',
