@@ -2241,6 +2241,9 @@
     "description": "Tooltip for the button that returns a 360° panorama to the regular image view"
   },
   "codexAccountQuota": "Codex account · quota remaining",
+  "codexVoiceChoose": "Choose a voice",
+  "codexVoiceNextCall": "Applies to the next voice call on this Codex account.",
+  "codexVoiceEmpty": "No voices available.",
   "codexVoiceTitle": "Codex Voice",
   "codexVoiceTalk": "Talk to Codex",
   "codexVoiceConnecting": "Connecting…",

@@ -67,6 +67,24 @@ export function codexVoiceSegment(item: Record<string, unknown> | null | undefin
   return { uuid: VOICE_PREFIX + item.id, role: item.role as "user" | "assistant", text: item.text };
 }
 
+/** Display the delegated task once; transcript_delta is duplicated voice context. */
+export function codexUserDisplayText(text: string, preview = false): string {
+  if (!text.trimStart().startsWith("<realtime_delegation>")) return text;
+  if (isRealtimeTailFlush(text)) return "";
+  const match = /^\s*<realtime_delegation>\s*<input>([\s\S]*?)<\/input>\s*(?:<transcript_delta>[\s\S]*?<\/transcript_delta>\s*)?<\/realtime_delegation>\s*$/.exec(text);
+  if (match) return decodeDelegationInput(match[1]);
+  // Native thread/list previews can be clipped in the middle of the envelope.
+  if (preview && !text.trimEnd().endsWith("</realtime_delegation>")) {
+    const partial = /^\s*<realtime_delegation>\s*<input>([^<]*)/.exec(text);
+    return partial ? decodeDelegationInput(partial[1]) : "";
+  }
+  return text;
+}
+
+function decodeDelegationInput(input: string): string {
+  return input.trim().replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
 export function isRealtimeTailFlush(text: string): boolean {
   return /^\s*<realtime_delegation>\s*<source>transcript_tail_flush<\/source>[\s\S]*<\/realtime_delegation>\s*$/.test(text);
 }

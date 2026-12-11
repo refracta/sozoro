@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactCodexHistoryItem } from "./codex-history.js";
+import { codexUserDisplayText, compactCodexHistoryItem } from "./codex-history.js";
 import { codexThreadToSessionHistory } from "./sessions-index.js";
 
 describe("compactCodexHistoryItem", () => {
@@ -224,5 +224,23 @@ describe("compactCodexHistoryItem", () => {
     expect(compacted.keptList).toEqual(nestArrays(18, [1]));
     expect(compacted.omittedList).toEqual(nestArrays(19, OMITTED));
     expect(compacted.deepString).toEqual(nestObjects(19, "text"));
+  });
+});
+
+describe("Codex voice delegation display", () => {
+  const input = "<input>A &amp; B &lt; C</input>";
+  const delta = "<transcript_delta>user: context</transcript_delta>";
+  const envelope = (body: string) => `<realtime_delegation>
+${body}
+</realtime_delegation>`;
+
+  it("shows just the delegated task and preserves deliberate text around markup", () => {
+    const task = envelope(input + delta);
+    expect(codexUserDisplayText(task)).toBe("A & B < C");
+    expect(codexUserDisplayText(envelope(input))).toBe("A & B < C");
+    expect(codexUserDisplayText(envelope("<input></input>" + delta))).toBe("");
+    expect(codexUserDisplayText(envelope("<source>transcript_tail_flush</source>" + input + delta))).toBe("");
+    expect(codexUserDisplayText("Example: " + task)).toBe("Example: " + task);
+    expect(codexUserDisplayText(task.slice(0, -9), true)).toBe("A & B < C");
   });
 });

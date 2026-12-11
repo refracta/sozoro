@@ -58,6 +58,41 @@ class BridgeService implements BridgeServiceBase {
     }
   }
 
+  Future<Map<String, dynamic>> codexVoiceSettings(
+    String sessionId,
+    String language, {
+    String? voice,
+  }) async {
+    final requestId = createProjectRequestId('voice-settings');
+    final reply = Completer<Map<String, dynamic>>();
+    final subscription = codexVoiceEvents.listen((event) {
+      if (reply.isCompleted) return;
+      if (event['event'] == 'disconnected') {
+        reply.completeError(StateError('Bridge disconnected.'));
+      } else if (event['requestId'] == requestId &&
+          event['sessionId'] == sessionId) {
+        if (event['error'] case final String error) {
+          reply.completeError(StateError(error));
+        } else {
+          reply.complete(event);
+        }
+      }
+    });
+    try {
+      if (!sendCodexLive({
+        'type': 'codex_voice_settings',
+        'sessionId': sessionId,
+        'requestId': requestId,
+        'spokenLanguage': language,
+        if (voice != null) 'voice': voice,
+      }))
+        throw StateError('Bridge disconnected.');
+      return await reply.future.timeout(const Duration(seconds: 20));
+    } finally {
+      await subscription.cancel();
+    }
+  }
+
   void refreshAccountUsage() {
     final account = codexAccounts.selected;
     if (account != null)
@@ -1154,7 +1189,8 @@ class BridgeService implements BridgeServiceBase {
               codexAccounts.updateUsage(json);
               return;
             }
-            if (json['type'] == 'codex_voice_event') {
+            if (json['type'] == 'codex_voice_event' ||
+                json['type'] == 'codex_voice_settings_result') {
               _voiceEvents.add(json);
               return;
             }
@@ -1196,7 +1232,11 @@ class BridgeService implements BridgeServiceBase {
                       .toList() ??
                   const <String>[];
               final firstAnnouncement = !codexAccounts.voice && ids.isNotEmpty;
-              codexAccounts.announce(ids, json['codexVoiceWebRtc'] == true);
+              codexAccounts.announce(
+                ids,
+                json['codexVoiceWebRtc'] == true,
+                supportsVoiceSettings: json['codexVoiceSettings'] == true,
+              );
               if (firstAnnouncement) scheduleMicrotask(refreshAccountUsage);
             }
             final msg = ServerMessage.fromJson(json);

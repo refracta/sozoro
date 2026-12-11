@@ -5771,6 +5771,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get codexAccountQuota => 'Codex 账号 · 剩余额度';
 
   @override
+  String get codexVoiceChoose => '选择声音';
+
+  @override
+  String get codexVoiceNextCall => '将在此 Codex 账号的下一次语音通话中生效。';
+
+  @override
+  String get codexVoiceEmpty => '没有可用的声音。';
+
+  @override
   String get codexVoiceTitle => 'Codex 语音通话';
 
   @override

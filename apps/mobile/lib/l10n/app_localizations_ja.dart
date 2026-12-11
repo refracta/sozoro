@@ -5841,6 +5841,15 @@ class AppLocalizationsJa extends AppLocalizations {
   String get codexAccountQuota => 'Codex アカウント・残りの使用枠';
 
   @override
+  String get codexVoiceChoose => '音声を選択';
+
+  @override
+  String get codexVoiceNextCall => 'この Codex アカウントの次の音声通話から適用されます。';
+
+  @override
+  String get codexVoiceEmpty => '利用可能な音声がありません。';
+
+  @override
   String get codexVoiceTitle => 'Codex 音声通話';
 
   @override

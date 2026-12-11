@@ -6068,6 +6068,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get codexAccountQuota => 'Codex account · quota remaining';
 
   @override
+  String get codexVoiceChoose => 'Choose a voice';
+
+  @override
+  String get codexVoiceNextCall =>
+      'Applies to the next voice call on this Codex account.';
+
+  @override
+  String get codexVoiceEmpty => 'No voices available.';
+
+  @override
   String get codexVoiceTitle => 'Codex Voice';
 
   @override

@@ -5879,6 +5879,15 @@ class AppLocalizationsKo extends AppLocalizations {
   String get codexAccountQuota => 'Codex 계정 · 남은 사용량';
 
   @override
+  String get codexVoiceChoose => '목소리 선택';
+
+  @override
+  String get codexVoiceNextCall => '이 Codex 계정의 다음 음성 통화부터 적용됩니다.';
+
+  @override
+  String get codexVoiceEmpty => '선택할 수 있는 목소리가 없습니다.';
+
+  @override
   String get codexVoiceTitle => 'Codex 음성 대화';
 
   @override

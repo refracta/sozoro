@@ -247,6 +247,7 @@ import { isAccountServer, type AccountServer } from "./codex-account-server.js";
 
 export type ClientMessage =
   | { type: "codex_voice_start"; sessionId: string; callId: string; sdp: string }
+  | { type: "codex_voice_settings"; sessionId: string; requestId: string; spokenLanguage: string; voice?: string }
   | { type: "codex_voice_stop"; sessionId: string; callId: string }
   | { type: "codex_account_usage"; accountServer: AccountServer }
   | {
@@ -3137,6 +3138,13 @@ export function parseClientMessage(data: string): ClientMessage | null {
           typeof msg.includeDiff !== "boolean"
         )
           return null;
+        break;
+      case "codex_voice_settings":
+        if (typeof msg.sessionId !== "string" || !msg.sessionId || msg.sessionId.length > 128 ||
+            typeof msg.requestId !== "string" || !msg.requestId || msg.requestId.length > 128 ||
+            typeof msg.spokenLanguage !== "string" || !/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(msg.spokenLanguage) ||
+            msg.spokenLanguage.length > 40) return null;
+        if (msg.voice !== undefined && (typeof msg.voice !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(msg.voice))) return null;
         break;
       case "codex_voice_start":
       case "codex_voice_stop":

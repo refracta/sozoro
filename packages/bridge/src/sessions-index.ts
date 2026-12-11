@@ -1,4 +1,4 @@
-import { codexVoiceSegment, isCodexVoiceUuid, isRealtimeTailFlush } from "./codex-history.js";
+import { codexUserDisplayText, codexVoiceSegment, isCodexVoiceUuid, isRealtimeTailFlush } from "./codex-history.js";
 import {
   cleanClaudeCompactSummary,
   normalizeClaudeCompactMetadata,
@@ -543,7 +543,7 @@ function parsePartialCodexLine(line: string): {
   if (userMessage !== undefined) {
     return {
       timestamp,
-      userMessage: decodeJsonStringPrefix(userMessage),
+      userMessage: codexUserDisplayText(decodeJsonStringPrefix(userMessage), true) || undefined,
     };
   }
   const agentMessage = line.match(RE_CODEX_PARTIAL_AGENT_MESSAGE)?.[1];
@@ -1814,10 +1814,11 @@ function parseCodexSessionJsonl(raw: string, fallbackSessionId: string): CodexSe
         payload?.type === "user_message" &&
         typeof payload.message === "string"
       ) {
-        if (isRealtimeTailFlush(payload.message)) continue;
+        const displayText = codexUserDisplayText(payload.message);
+        if (!displayText) continue;
         hasMessages = true;
-        if (!firstPrompt) firstPrompt = payload.message;
-        lastPrompt = payload.message;
+        if (!firstPrompt) firstPrompt = displayText;
+        lastPrompt = displayText;
       } else if (
         payload?.type === "agent_message"
         && typeof payload.message === "string"
@@ -1842,10 +1843,11 @@ function parseCodexSessionJsonl(raw: string, fallbackSessionId: string): CodexSe
           .map((item) => item.text as string)
           .join("\n")
           .trim();
-        if (text && !isCodexInjectedUserContext(text)) {
+        const displayText = codexUserDisplayText(text);
+        if (displayText && !isCodexInjectedUserContext(text)) {
           hasMessages = true;
-          if (!firstPrompt) firstPrompt = text;
-          lastPrompt = text;
+          if (!firstPrompt) firstPrompt = displayText;
+          lastPrompt = displayText;
         }
         continue;
       }
@@ -1924,6 +1926,7 @@ function hasCodexUserMessage(raw: string): boolean {
       entry.type === "event_msg"
       && payload?.type === "user_message"
       && typeof payload.message === "string"
+      && codexUserDisplayText(payload.message).trim().length > 0
       && !isCodexInjectedUserContext(payload.message)
     ) {
       return true;
@@ -1939,7 +1942,7 @@ function hasCodexUserMessage(raw: string): boolean {
         .map((item) => item.text as string)
         .join("\n")
         .trim();
-      if (text && !isCodexInjectedUserContext(text)) return true;
+      if (codexUserDisplayText(text).trim() && !isCodexInjectedUserContext(text)) return true;
     }
   }
   return false;
@@ -3083,13 +3086,14 @@ export function codexThreadToSessionHistory(
               : imageCount > 0
                 ? `[Image attached${imageCount > 1 ? ` x${imageCount}` : ""}]`
                 : "";
-          if (displayText.trim().length === 0 || isRealtimeTailFlush(displayText)) break;
+          const userText = codexUserDisplayText(displayText);
+          if (!userText.trim()) break;
           userTurnOrdinal += 1;
           messages.push({
             role: "user",
             uuid: codexUserTurnUuid(userTurnOrdinal),
             ...(rawItemId ? { rawItemId } : {}),
-            content: [{ type: "text", text: displayText }],
+            content: [{ type: "text", text: userText }],
             ...(imageCount > 0 ? { imageCount } : {}),
             ...(imagePaths.length > 0 ? { imagePaths } : {}),
             ...(imageBase64.length > 0 ? { imageBase64 } : {}),
@@ -4600,8 +4604,8 @@ export async function getCodexSessionHistory(
       }
 
       if (payload.type === "user_message") {
-        const rawMessage = typeof payload.message === "string" ? payload.message : "";
-        if (isRealtimeTailFlush(rawMessage)) continue;
+        const rawMessage = typeof payload.message === "string" ? codexUserDisplayText(payload.message) : "";
+        if (!rawMessage && typeof payload.message === "string" && isRealtimeTailFlush(payload.message)) continue;
         const images = Array.isArray(payload.images) ? payload.images.length : 0;
         const localImages = Array.isArray(payload.local_images)
           ? payload.local_images.length
@@ -4717,7 +4721,7 @@ export async function getCodexSessionHistory(
             if (appendTextMessage(
               messages,
               "user",
-              text,
+              codexUserDisplayText(text),
               entryTimestamp,
               codexUserTurnUuid(userTurnOrdinal + 1),
             )) {

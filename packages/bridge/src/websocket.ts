@@ -1716,6 +1716,22 @@ export class BridgeWebSocketServer {
         await handleGetDebugBundle(this, msg, ws);
         break;
 
+      case "codex_voice_settings": {
+        const reply = { type: "codex_voice_settings_result", requestId: msg.requestId, sessionId: msg.sessionId };
+        const proc = this.sessionManager.get(msg.sessionId)?.process;
+        try {
+          if (!(proc instanceof CodexProcess)) throw new Error("Open a Codex session first.");
+          if (msg.voice === undefined) {
+            this.send(ws, { ...reply, ...await proc.readVoiceSettings(msg.spokenLanguage) });
+          } else {
+            await proc.writeVoiceSetting(msg.voice);
+            this.send(ws, { ...reply, selected: msg.voice });
+          }
+        } catch (error) {
+          this.send(ws, { ...reply, error: error instanceof Error ? error.message : "Codex voice settings unavailable." });
+        }
+        break;
+      }
       case "codex_voice_start":
       case "codex_voice_stop": {
         const session = this.sessionManager.get(msg.sessionId);
@@ -2508,6 +2524,7 @@ export class BridgeWebSocketServer {
       codexProfiles: this.codexProfiles,
       codexAccountServers: enabledAccountServers(),
       codexVoiceWebRtc: true,
+      codexVoiceSettings: true,
       defaultCodexProfile: this.defaultCodexProfile,
       codexAutoReviewDisabled: this.codexAutoReviewDisabled,
       bridgeVersion: getPackageVersion(),
@@ -2536,6 +2553,7 @@ export class BridgeWebSocketServer {
       codexProfiles: this.codexProfiles,
       codexAccountServers: enabledAccountServers(),
       codexVoiceWebRtc: true,
+      codexVoiceSettings: true,
       defaultCodexProfile: this.defaultCodexProfile,
       codexAutoReviewDisabled: this.codexAutoReviewDisabled,
       bridgeVersion: getPackageVersion(),

@@ -41,6 +41,7 @@ import '../../../services/desktop_image_drop_service.dart';
 import '../../../services/draft_service.dart';
 import '../../../services/ios_clipboard_image_availability.dart';
 import '../../../widgets/desktop_palette.dart';
+import '../../codex_session/widgets/codex_voice_picker.dart';
 import '../../prompt_history/prompt_history_recall.dart';
 import '../../../utils/keyboard_shortcut_matchers.dart';
 import '../../prompt_history/widgets/prompt_history_sheet.dart';
@@ -275,12 +276,23 @@ class ChatInputWithOverlays extends HookWidget {
         .where((c) => c.command.startsWith('/'))
         .toList();
     // Antigravity reports its own commands; the Claude built-ins do not apply.
+    final voiceAccounts = useListenable(
+      context.read<BridgeService?>()?.codexAccounts,
+    );
+    final supportsVoicePicker =
+        isCodex && (voiceAccounts?.voiceSettings ?? false);
     final fallbackCommands = isCodex
         ? fallbackCodexSlashCommands
         : isAntigravity
         ? const <SlashCommand>[]
         : fallbackSlashCommands;
     final commands = [
+      if (supportsVoicePicker)
+        SlashCommand(
+          command: '/voice',
+          description: AppLocalizations.of(context).codexVoiceChoose,
+          icon: Icons.record_voice_over_outlined,
+        ),
       ...fallbackCommands,
       ...sessionSlashCommands.where(
         (item) => !fallbackCommands.any(
@@ -436,11 +448,11 @@ class ChatInputWithOverlays extends HookWidget {
           }
 
           final cursorPos = selection.baseOffset;
-          final slashQuery = _extractTriggerQuery(
-            text,
-            cursorPos,
-            trigger: '/',
-          );
+          final dotVoice =
+              supportsVoicePicker && isDotVoiceCompletion(text, cursorPos);
+          final slashQuery = dotVoice
+              ? text.substring(2, cursorPos)
+              : _extractTriggerQuery(text, cursorPos, trigger: '/');
           // The skill button's filter lasts until its `/` query closes.
           if (slashQuery == null) skillOnlySlashRef.value = false;
           final dollarQuery = slashQuery == null && dollarEnabled
@@ -474,7 +486,11 @@ class ChatInputWithOverlays extends HookWidget {
                 ? commands.where(isClaudeSkillCommand).toList()
                 : const <SlashCommand>[];
             final filtered = rankCommandCompletions(
-              skillCommands.isEmpty ? commands : skillCommands,
+              dotVoice
+                  ? commands.where((cmd) => cmd.command == '/voice').toList()
+                  : skillCommands.isEmpty
+                  ? commands
+                  : skillCommands,
               query,
               (command) => command.command,
             );
@@ -573,6 +589,7 @@ class ChatInputWithOverlays extends HookWidget {
       },
       [
         completionItems,
+        supportsVoicePicker,
         isCodex,
         dollarEnabled,
         projectFiles,
@@ -653,7 +670,25 @@ class ChatInputWithOverlays extends HookWidget {
       return '${composerSkillTrigger(provider, skillTriggerStyle)}$name ';
     }
 
+    void openVoicePicker() {
+      hideAllCompletions();
+      inputController.clear();
+      FocusManager.instance.primaryFocus?.unfocus();
+      unawaited(
+        showCodexVoicePicker(context, context.read<BridgeService>(), sessionId),
+      );
+    }
+
     void onSlashCommandSelected(SlashCommand command) {
+      if (supportsVoicePicker &&
+          command.command == '/voice' &&
+          RegExp(
+            r'^\.?/[a-z]*$',
+            caseSensitive: false,
+          ).hasMatch(inputController.text)) {
+        openVoicePicker();
+        return;
+      }
       hideCompletion(_CompletionOverlay.slash, slashPortalController);
       _replaceActiveTriggerQuery(
         inputController,
@@ -910,9 +945,15 @@ class ChatInputWithOverlays extends HookWidget {
     }
 
     Future<void> sendMessage({InputDelivery? delivery}) async {
-      if (inputBlocked || isSending.value) return;
+      if (isSending.value) return;
       final inputSnapshot = inputController.text;
       final text = inputSnapshot.trim();
+      if (supportsVoicePicker &&
+          (text.toLowerCase() == '/voice' || text.toLowerCase() == './voice')) {
+        openVoicePicker();
+        return;
+      }
+      if (inputBlocked) return;
       if (text.isEmpty &&
           attachedImages.value.isEmpty &&
           attachedMediaFiles.value.isEmpty &&
@@ -1790,6 +1831,12 @@ SlashCommand _dollarAlias(SlashCommand command) => SlashCommand(
   icon: command.icon,
   category: SlashCommandCategory.skill,
 );
+
+// Only the standalone ./voice alias participates; ordinary relative paths stay editable.
+bool isDotVoiceCompletion(String text, int cursorPos) =>
+    text.startsWith('./') &&
+    cursorPos == text.length &&
+    '/voice'.startsWith(text.substring(1).toLowerCase());
 
 String? _extractTriggerQuery(
   String text,

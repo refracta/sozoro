@@ -20,7 +20,7 @@ import {
   type CodexTransport,
 } from "./codex-transport.js";
 import type { SessionEnvResolver } from "./session-shell-env.js";
-import { compactCodexHistoryItem, codexVoiceSegment, isRealtimeTailFlush } from "./codex-history.js";
+import { compactCodexHistoryItem, codexUserDisplayText, codexVoiceSegment } from "./codex-history.js";
 import { codexThreadToSessionHistory } from "./sessions-index.js";
 import { codexCliJoinTarget } from "./codex-app-server-config.js";
 import {
@@ -4039,8 +4039,8 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       case "user":
       case "usermessage":
       case "userinput": {
-        const text = extractUserText(item);
-        if (!text || isRealtimeTailFlush(text)) return;
+        const text = codexUserDisplayText(extractUserText(item) ?? "");
+        if (!text) return;
         this.emitMessage({
           type: "user_input",
           text,
@@ -4307,6 +4307,25 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     }
 
     return { input, tempPaths };
+  }
+
+  async readVoiceSettings(spokenLanguage: string) {
+    const response = asRecord(await this.request("account/voiceSettings/read", { spokenLanguage }, 15_000));
+    if (!response || !Array.isArray(response.voices) || typeof response.selected !== "string") {
+      throw new Error("Invalid Codex account voice settings");
+    }
+    const voices = response.voices.flatMap(raw => {
+      const option = asRecord(raw);
+      if (!option || typeof option.voice !== "string" || typeof option.name !== "string") return [];
+      return [{ voice: option.voice, name: option.name,
+        description: typeof option.description === "string" ? option.description : null,
+        accent: typeof option.accent === "string" ? option.accent : null }];
+    });
+    return { selected: response.selected, voices };
+  }
+
+  async writeVoiceSetting(voice: string): Promise<void> {
+    await this.request("account/voiceSettings/write", { voice }, 15_000);
   }
 
   startVoice(threadId: string, sdp: string): Promise<unknown> {

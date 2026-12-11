@@ -1,3 +1,4 @@
+import { codexUserDisplayText } from "../codex-history.js";
 import type { CodexThreadSummary } from "../codex-process.js";
 import type { ClientMessage, RecentProjectFilter } from "../parser.js";
 import {
@@ -23,14 +24,15 @@ export function codexThreadToRecentSession(
   // thread/list only exposes a single preview blob; prefer the real
   // first/last/summary texts parsed from the rollout file so display-mode
   // switches (first prompt / last prompt / summary) show distinct content.
+  const preview = codexUserDisplayText(thread.preview ?? "", true);
   return {
     sessionId: thread.id,
     provider: "codex",
     ...(thread.name ? { name: thread.name } : {}),
     ...(thread.agentNickname ? { agentNickname: thread.agentNickname } : {}),
     ...(thread.agentRole ? { agentRole: thread.agentRole } : {}),
-    summary: indexed?.summary || thread.preview || undefined,
-    firstPrompt: indexed?.firstPrompt || thread.preview || "",
+    summary: indexed?.summary || preview || undefined,
+    firstPrompt: indexed?.firstPrompt || preview || "",
     ...(indexed?.lastPrompt ? { lastPrompt: indexed.lastPrompt } : {}),
     created: threadTimestampToIso(thread.createdAt),
     modified: threadTimestampToIso(thread.updatedAt),

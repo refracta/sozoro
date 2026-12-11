@@ -1,3 +1,5 @@
+import 'package:ccpocket/theme/app_theme.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -28,6 +30,23 @@ class _Bridge extends MockBridgeService {
   _Bridge({required this.messaging});
   bool messaging;
   bool anyProject = false;
+  String savedVoice = 'first';
+
+  @override
+  Future<Map<String, dynamic>> codexVoiceSettings(
+    String sessionId,
+    String language, {
+    String? voice,
+  }) async {
+    if (voice != null) savedVoice = voice;
+    return {
+      'selected': savedVoice,
+      'voices': [
+        {'voice': 'first', 'name': 'First voice'},
+        {'voice': 'second-wire-id', 'name': 'Second voice'},
+      ],
+    };
+  }
 
   @override
   bool get supportsSessionMessaging => messaging;
@@ -70,6 +89,7 @@ void main() {
     WidgetTester tester, {
     required bool messaging,
     List<SessionInfo>? sessions,
+    bool voicePicker = false,
     String? initialProjectPath,
     SessionWorkspaceInfo? workspace,
   }) async {
@@ -78,11 +98,13 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(nativePasteChannel, (_) async => null);
     final bridge = _Bridge(messaging: messaging);
+    bridge.codexAccounts.announce([], true, supportsVoiceSettings: voicePicker);
     final sessionListController =
         StreamController<List<SessionInfo>>.broadcast();
     final streaming = StreamingStateCubit();
     final chat = ChatSessionCubit(
       sessionId: 'me',
+      provider: voicePicker ? Provider.codex : null,
       bridge: bridge,
       streamingCubit: streaming,
       initialProjectPath: initialProjectPath,
@@ -99,6 +121,7 @@ void main() {
     });
     await tester.pumpWidget(
       MaterialApp(
+        theme: AppTheme.lightTheme,
         localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         locale: const Locale('en'),
@@ -150,6 +173,33 @@ void main() {
       bridge: bridge,
       sessionListController: sessionListController,
     );
+  }
+
+  for (final prefix in ['/vo', './vo']) {
+    testWidgets('$prefix opens the voice picker and saves its wire ID', (
+      tester,
+    ) async {
+      final (:input, :bridge, sessionListController: _) = await pumpComposer(
+        tester,
+        messaging: false,
+        voicePicker: true,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('message_input')),
+        prefix,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('/voice'));
+      await tester.pumpAndSettle();
+      expect(input.text, isEmpty);
+      await tester.tap(find.text('Second voice'));
+      await tester.pumpAndSettle();
+      expect(bridge.savedVoice, 'second-wire-id');
+      expect(
+        bridge.sentMessages.where((message) => message.type == 'input'),
+        isEmpty,
+      );
+    });
   }
 
   testWidgets('offers the other sessions after @ and inserts the name', (

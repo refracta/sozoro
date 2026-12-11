@@ -4,9 +4,18 @@ class CodexAccounts extends ChangeNotifier {
   List<String> servers = const [];
   String? selected;
   bool voice = false;
+  bool voiceSettings = false;
   String? remaining;
-  void announce(List<String> ids, bool supportsVoice) {
-    if (listEquals(servers, ids) && voice == supportsVoice) return;
+  void announce(
+    List<String> ids,
+    bool supportsVoice, {
+    bool supportsVoiceSettings = false,
+  }) {
+    if (listEquals(servers, ids) &&
+        voice == supportsVoice &&
+        voiceSettings == supportsVoiceSettings)
+      return;
+    voiceSettings = supportsVoiceSettings;
     servers = List.unmodifiable(ids);
     voice = supportsVoice;
     if (!ids.contains(selected)) {
@@ -18,6 +27,7 @@ class CodexAccounts extends ChangeNotifier {
 
   void disconnected() {
     voice = false;
+    voiceSettings = false;
     remaining = null;
     notifyListeners();
   }

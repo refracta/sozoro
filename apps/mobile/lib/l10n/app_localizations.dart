@@ -10799,6 +10799,24 @@ abstract class AppLocalizations {
   /// **'Codex アカウント・残りの使用枠'**
   String get codexAccountQuota;
 
+  /// No description provided for @codexVoiceChoose.
+  ///
+  /// In ja, this message translates to:
+  /// **'音声を選択'**
+  String get codexVoiceChoose;
+
+  /// No description provided for @codexVoiceNextCall.
+  ///
+  /// In ja, this message translates to:
+  /// **'この Codex アカウントの次の音声通話から適用されます。'**
+  String get codexVoiceNextCall;
+
+  /// No description provided for @codexVoiceEmpty.
+  ///
+  /// In ja, this message translates to:
+  /// **'利用可能な音声がありません。'**
+  String get codexVoiceEmpty;
+
   /// No description provided for @codexVoiceTitle.
   ///
   /// In ja, this message translates to:
