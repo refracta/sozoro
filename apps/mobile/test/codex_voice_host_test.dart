@@ -57,6 +57,12 @@ void main() {
       expect(find.byType(ModalBarrier), findsNWidgets(routeBarriers));
       await tester.tap(find.text('Other chat'));
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .getSemantics(find.byKey(const ValueKey('codex_voice_end')))
+            .label,
+        'End call',
+      );
       await tester.enterText(find.byType(TextField), 'kept draft');
       await tester.tap(find.byKey(const ValueKey('codex_voice_end')));
       await tester.pump();

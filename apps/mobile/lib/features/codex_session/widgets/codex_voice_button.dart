@@ -91,7 +91,17 @@ class _CodexVoiceHostState extends State<CodexVoiceHost>
     valueListenable: call,
     child: widget.child,
     builder: (context, current, child) => Column(
+      // Paint the call controls after the navigator: a route's modal barrier
+      // excludes earlier siblings from the Android accessibility tree.
+      verticalDirection: VerticalDirection.up,
       children: [
+        Expanded(
+          child: MediaQuery.removePadding(
+            context: context,
+            removeTop: current != null,
+            child: child!,
+          ),
+        ),
         if (current != null)
           Material(
             color: Theme.of(context).colorScheme.secondaryContainer,
@@ -142,13 +152,6 @@ class _CodexVoiceHostState extends State<CodexVoiceHost>
               ),
             ),
           ),
-        Expanded(
-          child: MediaQuery.removePadding(
-            context: context,
-            removeTop: current != null,
-            child: child!,
-          ),
-        ),
       ],
     ),
   );
