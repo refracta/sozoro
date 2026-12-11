@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../services/bridge_service.dart';
+import '../../../services/android_voice_call.dart';
 import '../../../l10n/app_localizations.dart';
 
 class CodexVoiceButton extends StatelessWidget {
@@ -27,10 +28,16 @@ class CodexVoiceButton extends StatelessWidget {
           listenable: host.call,
           builder: (context, _) => IconButton(
             key: const ValueKey('codex_voice_call'),
-            icon: const Icon(Icons.phone_in_talk_outlined),
-            tooltip: AppLocalizations.of(context).codexVoiceTalk,
+            icon: Icon(
+              host.call.value == null
+                  ? Icons.phone_in_talk_outlined
+                  : Icons.call_end,
+            ),
+            tooltip: host.call.value == null
+                ? AppLocalizations.of(context).codexVoiceTalk
+                : AppLocalizations.of(context).codexVoiceEnd,
             onPressed: host.call.value != null
-                ? null
+                ? host.dismiss
                 : () => host.start(bridge, sessionId),
           ),
         );
@@ -56,11 +63,14 @@ class _CodexVoiceHostState extends State<CodexVoiceHost>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AndroidVoiceCall.onHangUp((id) {
+      if (call.value?._id == id) dismiss();
+    });
   }
 
   void start(BridgeService bridge, String sessionId) {
     if (call.value?.active == true) return;
-    final next = _VoiceCall(bridge, sessionId);
+    final next = _VoiceCall(bridge, sessionId, AppLocalizations.of(context));
     call.value = next;
     next.connect();
   }
@@ -72,14 +82,16 @@ class _CodexVoiceHostState extends State<CodexVoiceHost>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+    if (state == AppLifecycleState.detached ||
+        (state == AppLifecycleState.paused &&
+            AndroidVoiceCall.activeId.value == null)) {
       call.value?.finish('Call ended.');
     }
   }
 
   @override
   void dispose() {
+    AndroidVoiceCall.onHangUp(null);
     WidgetsBinding.instance.removeObserver(this);
     dismiss();
     call.dispose();
@@ -90,69 +102,78 @@ class _CodexVoiceHostState extends State<CodexVoiceHost>
   Widget build(BuildContext context) => ValueListenableBuilder<_VoiceCall?>(
     valueListenable: call,
     child: widget.child,
-    builder: (context, current, child) => Column(
-      // Paint the call controls after the navigator: a route's modal barrier
-      // excludes earlier siblings from the Android accessibility tree.
-      verticalDirection: VerticalDirection.up,
-      children: [
-        Expanded(
-          child: MediaQuery.removePadding(
-            context: context,
-            removeTop: current != null,
-            child: child!,
-          ),
-        ),
-        if (current != null)
-          Material(
-            color: Theme.of(context).colorScheme.secondaryContainer,
-            child: SafeArea(
-              bottom: false,
-              child: ListenableBuilder(
-                listenable: current,
-                builder: (context, _) {
-                  final l10n = AppLocalizations.of(context);
-                  final status = switch (current.status) {
-                    'Connecting…' => l10n.codexVoiceConnecting,
-                    'Talk to Codex' => l10n.codexVoiceActive,
-                    'Call ended.' => l10n.codexVoiceEnded,
-                    'Voice disconnected.' => l10n.codexVoiceLost,
-                    'Voice connection timed out.' => l10n.codexVoiceTimeout,
-                    _ => current.status,
-                  };
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Row(
-                      children: [
-                        Icon(
-                          current.active ? Icons.mic : Icons.mic_off,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            status,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        TextButton(
-                          key: const ValueKey('codex_voice_end'),
-                          onPressed: dismiss,
-                          child: Text(
-                            current.active
-                                ? l10n.codexVoiceEnd
-                                : MaterialLocalizations.of(context)
-                                      .closeButtonLabel,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+    builder: (context, current, child) => ListenableBuilder(
+      listenable: current ?? call,
+      child: child,
+      builder: (context, child) {
+        final showBar =
+            current != null &&
+            (!current.systemStatusVisible || !current.active);
+        return Column(
+          // Paint the call controls after the navigator: a route's modal barrier
+          // excludes earlier siblings from the Android accessibility tree.
+          verticalDirection: VerticalDirection.up,
+          children: [
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: showBar,
+                child: child!,
               ),
             ),
-          ),
-      ],
+            if (showBar)
+              Material(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                child: SafeArea(
+                  bottom: false,
+                  child: ListenableBuilder(
+                    listenable: current,
+                    builder: (context, _) {
+                      final l10n = AppLocalizations.of(context);
+                      final status = switch (current.status) {
+                        'Connecting…' => l10n.codexVoiceConnecting,
+                        'Talk to Codex' => l10n.codexVoiceActive,
+                        'Call ended.' => l10n.codexVoiceEnded,
+                        'Voice disconnected.' => l10n.codexVoiceLost,
+                        'Voice connection timed out.' => l10n.codexVoiceTimeout,
+                        _ => current.status,
+                      };
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(
+                          children: [
+                            Icon(
+                              current.active ? Icons.mic : Icons.mic_off,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                status,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            TextButton(
+                              key: const ValueKey('codex_voice_end'),
+                              onPressed: dismiss,
+                              child: Text(
+                                current.active
+                                    ? l10n.codexVoiceEnd
+                                    : MaterialLocalizations.of(context)
+                                          .closeButtonLabel,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     ),
   );
 }
@@ -160,7 +181,9 @@ class _CodexVoiceHostState extends State<CodexVoiceHost>
 class _VoiceCall extends ChangeNotifier {
   final BridgeService bridge;
   final String sessionId;
-  _VoiceCall(this.bridge, this.sessionId);
+  final AppLocalizations l10n;
+  _VoiceCall(this.bridge, this.sessionId, this.l10n);
+  bool systemStatusVisible = false;
 
   final _id = const Uuid().v4();
   StreamSubscription<Map<String, dynamic>>? _events;
@@ -188,6 +211,10 @@ class _VoiceCall extends ChangeNotifier {
 
   Future<void> _start() async {
     try {
+      if (AndroidVoiceCall.supported) {
+        await AndroidVoiceCall.requestNotificationPermission();
+        if (!active) return;
+      }
       final mic = await navigator.mediaDevices.getUserMedia({
         'audio': {'echoCancellation': true, 'noiseSuppression': true},
         'video': false,
@@ -197,6 +224,15 @@ class _VoiceCall extends ChangeNotifier {
         return;
       }
       _mic = mic;
+      if (AndroidVoiceCall.supported) {
+        systemStatusVisible = await AndroidVoiceCall.start(_id, l10n);
+        if (!active) {
+          AndroidVoiceCall.stop(_id);
+          return;
+        }
+        AndroidVoiceCall.activeId.value = _id;
+        notifyListeners();
+      }
       final peer = await createPeerConnection({
         'sdpSemantics': 'unified-plan',
         'iceServers': <dynamic>[],
@@ -212,6 +248,7 @@ class _VoiceCall extends ChangeNotifier {
         if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
           _timeout?.cancel();
           status = 'Talk to Codex';
+          AndroidVoiceCall.connected(_id);
           notifyListeners();
         }
         if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
@@ -284,6 +321,7 @@ class _VoiceCall extends ChangeNotifier {
   void finish([String? message]) {
     if (!active) return;
     active = false;
+    AndroidVoiceCall.stop(_id);
     unawaited(_events?.cancel());
     _timeout?.cancel();
     if (sent) bridge.sendCodexLive(_message('codex_voice_stop'));

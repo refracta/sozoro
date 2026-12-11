@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
         android:label="Sozoro Fork"
         android:name="${applicationName}"
@@ -124,6 +126,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
+        <service android:name="com.k9i.ccpocket.VoiceCallService" android:exported="false" android:foregroundServiceType="microphone"/>
         <!-- FCM: Use our high-importance notification channel instead of the default -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"

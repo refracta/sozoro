@@ -71,6 +71,7 @@ import 'services/ssh_startup_service.dart';
 import 'services/support_banner_service.dart';
 import 'theme/app_theme.dart';
 import 'services/store_screenshot_extension.dart';
+import 'services/android_voice_call.dart';
 import 'theme/legacy_material_bridge.dart';
 import 'theme/provider_style.dart';
 import 'utils/platform_helper.dart';
@@ -386,6 +387,7 @@ class _CcpocketAppState extends State<CcpocketApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AndroidVoiceCall.activeId.addListener(_voiceCallChanged);
     _deepLinkDispatcher = DeepLinkDispatcher(_handleUri);
 
     // Coordinate foreground/background suspension and clear stale notifications
@@ -407,7 +409,10 @@ class _CcpocketAppState extends State<CcpocketApp> with WidgetsBindingObserver {
       case AppLifecycleState.paused:
         if (!isMobilePlatform) return;
         _wasBackgrounded = true;
-        if (_backgroundSuspended || _backgroundGraceTimer != null) return;
+        if (AndroidVoiceCall.activeId.value != null ||
+            _backgroundSuspended ||
+            _backgroundGraceTimer != null)
+          return;
         if (mounted) {
           context.read<BridgeService>().enterBackgroundGrace();
         }
@@ -469,9 +474,24 @@ class _CcpocketAppState extends State<CcpocketApp> with WidgetsBindingObserver {
     return _defaultBackgroundGracePeriod;
   }
 
+  void _voiceCallChanged() {
+    if (!_wasBackgrounded || !mounted) return;
+    if (AndroidVoiceCall.activeId.value != null) {
+      _backgroundGraceTimer?.cancel();
+      _backgroundGraceTimer = null;
+      context.read<BridgeService>().resumeFromBackground();
+    } else {
+      _handleAppLifecycleState(AppLifecycleState.paused);
+    }
+  }
+
   void _suspendForBackground() {
     _backgroundGraceTimer = null;
-    if (!mounted || !_wasBackgrounded || _backgroundSuspended) return;
+    if (!mounted ||
+        !_wasBackgrounded ||
+        _backgroundSuspended ||
+        AndroidVoiceCall.activeId.value != null)
+      return;
     _backgroundSuspended = true;
     // Detach terminal PTY streams while the socket is still open so the Bridge
     // immediately stops streaming output.
@@ -683,6 +703,7 @@ class _CcpocketAppState extends State<CcpocketApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    AndroidVoiceCall.activeId.removeListener(_voiceCallChanged);
     WidgetsBinding.instance.removeObserver(this);
     if (_routerInitialized) {
       StoreScreenshotState.navigatorKeys.remove(_appRouter.navigatorKey);

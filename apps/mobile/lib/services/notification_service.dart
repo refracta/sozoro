@@ -1,3 +1,5 @@
+import 'android_voice_call.dart';
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ChangeNotifier, kIsWeb;
@@ -193,7 +195,16 @@ class NotificationService extends ChangeNotifier {
   /// Dismiss all previously shown notifications from the notification center.
   Future<void> cancelAll() async {
     if (!_initialized) return;
-    await _plugin.cancelAll();
+    if (AndroidVoiceCall.activeId.value == null) {
+      await _plugin.cancelAll();
+      return;
+    }
+    for (final notification in await _plugin.getActiveNotifications()) {
+      final id = notification.id;
+      if (id != null && id != AndroidVoiceCall.notificationId) {
+        await _plugin.cancel(id: id, tag: notification.tag);
+      }
+    }
   }
 
   Future<void> show({
