@@ -237,6 +237,9 @@ ${body}
   it("shows just the delegated task and preserves deliberate text around markup", () => {
     const task = envelope(input + delta);
     expect(codexUserDisplayText(task)).toBe("A & B < C");
+    const echo = envelope(input + "<transcript_delta>assistant: ok\nuser: A &amp; B &lt; C</transcript_delta>");
+    expect(codexUserDisplayText(echo)).toBe("");
+    expect(codexUserDisplayText(echo, true)).toBe("A & B < C");
     expect(codexUserDisplayText(envelope(input))).toBe("A & B < C");
     expect(codexUserDisplayText(envelope("<input></input>" + delta))).toBe("");
     expect(codexUserDisplayText(envelope("<source>transcript_tail_flush</source>" + input + delta))).toBe("");

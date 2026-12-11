@@ -72,7 +72,14 @@ export function codexUserDisplayText(text: string, preview = false): string {
   if (!text.trimStart().startsWith("<realtime_delegation>")) return text;
   if (isRealtimeTailFlush(text)) return "";
   const match = /^\s*<realtime_delegation>\s*<input>([\s\S]*?)<\/input>\s*(?:<transcript_delta>[\s\S]*?<\/transcript_delta>\s*)?<\/realtime_delegation>\s*$/.exec(text);
-  if (match) return decodeDelegationInput(match[1]);
+  if (match) {
+    const task = decodeDelegationInput(match[1]);
+    const context = /<transcript_delta>([\s\S]*?)<\/transcript_delta>/.exec(text);
+    const last = context && decodeDelegationInput(context[1]).split(/\n(?=(?:user|assistant):)/).at(-1);
+    // The realtime transcript already carries this utterance as its own item.
+    if (!preview && last?.startsWith("user:") && last.slice(5).trim() === task) return "";
+    return task;
+  }
   // Native thread/list previews can be clipped in the middle of the envelope.
   if (preview && !text.trimEnd().endsWith("</realtime_delegation>")) {
     const partial = /^\s*<realtime_delegation>\s*<input>([^<]*)/.exec(text);
