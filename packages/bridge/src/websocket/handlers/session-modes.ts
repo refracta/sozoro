@@ -236,6 +236,7 @@ export async function handleSetPermissionMode(
           : undefined,
         "codex",
         withCodexAutoReviewPolicy(server, {
+          accountServer: oldSettings.accountServer,
           approvalPolicy: newApproval,
           approvalsReviewer: newReviewer as
             | "user"
@@ -332,6 +333,7 @@ export async function handleSetPermissionMode(
           "codex",
           withCodexAutoReviewPolicy(server, {
             threadId,
+            accountServer: oldSettings.accountServer,
             approvalPolicy: newApproval,
             approvalsReviewer: newReviewer as
               | "user"
@@ -726,7 +728,7 @@ export async function handleSetSandboxMode(
     worktreeOpts = { existingWorktreePath: worktreePath, worktreeBranch };
   }
 
-  getCodexThreadHistory(server, threadId, effectiveProjectPath)
+  getCodexThreadHistory(server, threadId, effectiveProjectPath, oldSettings.accountServer)
     .then((pastMessages) => {
       const newId = server.sessionManager.create(
         effectiveProjectPath,
@@ -737,7 +739,7 @@ export async function handleSetSandboxMode(
         withCodexAutoReviewPolicy(server, {
           threadId,
           accountServer: oldSettings.accountServer,
-        approvalPolicy: oldSettings.approvalPolicy as
+          approvalPolicy: oldSettings.approvalPolicy as
             | "never"
             | "on-request"
             | undefined,
