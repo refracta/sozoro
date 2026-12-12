@@ -1,0 +1,176 @@
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { isPathWithinAllowedDirectory } from "../path-utils.js";
+import type { SessionInfo } from "../session.js";
+import type { BridgeWebSocketServer } from "../websocket.js";
+import { normalizeWorkspaceRoots, workspaceForRuntimeSession } from "../websocket/workspaces.js";
+import { worktreesRoot } from "../worktree.js";
+import { type BotOperation, type BotRecord, type BotTarget, requireBot } from "./protocol.js";
+import type { BotStore } from "./store.js";
+
+export interface BotProject { id: string; name: string; roots: string[]; folderPath?: string }
+
+export function canonical(path: string): string | undefined {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
+}
+
+export function sameRoots(a?: string[], b?: string[]): boolean {
+  return !!a && !!b && a.length === b.length && a.every((root, index) => root === b[index]);
+}
+
+export class BotScope {
+  /** Runtime ids alone are never proof of ownership after a restart. */
+  private started = new WeakMap<SessionInfo, BotOperation>();
+
+  constructor(private server: BridgeWebSocketServer, private store: BotStore) {}
+
+  private allowedReal(real: string): boolean {
+    if (isPathWithinAllowedDirectory(real, canonical(this.store.root) ?? this.store.root)) return false;
+    return !this.server.allowedDirs.length || this.server.allowedDirs.some(dir => {
+      const root = canonical(dir);
+      return root && isPathWithinAllowedDirectory(real, root);
+    });
+  }
+
+  private allowed(path: string): string | undefined {
+    const real = canonical(path);
+    return real && this.allowedReal(real) ? real : undefined;
+  }
+
+  private recent = new Set<string>();
+
+  rememberRecent(sessions: unknown[]) {
+    for (const item of sessions) {
+      const path = (item as { projectPath?: unknown } | null)?.projectPath;
+      if (typeof path !== "string" || !isAbsolute(path)) continue;
+      this.recent.delete(path);
+      this.recent.add(path);
+      if (this.recent.size > 500) this.recent.delete(this.recent.values().next().value!);
+    }
+  }
+
+  projects(bot?: BotRecord): BotProject[] {
+    const result: BotProject[] = [];
+    const workspaces = this.server.workspaceStore?.listProjects() ?? [];
+    for (const project of workspaces) {
+      if (bot && !bot.projectIds.includes(project.id)) continue;
+      const normalized = normalizeWorkspaceRoots(this.server, project.rootPaths).roots;
+      if (!normalized) continue;
+      const roots = normalized.map(root => this.allowed(root));
+      if (roots.every((root): root is string => !!root)) {
+        result.push({ id: project.id, name: project.name, roots });
+      }
+    }
+    // Pin selected real paths independently of rolling session history. Only
+    // enumerate the catalogue for the picker, never on each bot tick.
+    const paths = bot ? bot.folders ?? [] : [
+      ...workspaces.flatMap(p => p.rootPaths),
+      ...(this.server.projectHistory?.getProjects() ?? []),
+      ...this.server.sessionManager.list().map(s => s.projectPath),
+      ...this.recent,
+      ...this.store.bots.flatMap(b => b.folders ?? []),
+    ];
+    const seen = new Set<string>();
+    for (const path of new Set(paths)) {
+      if (!path || !isAbsolute(path)) continue;
+      const real = this.allowed(path);
+      if (!real || !basename(real) || seen.has(real)) continue;
+      try {
+        if (!statSync(real).isDirectory()) continue;
+      } catch {
+        continue; // A recent folder can disappear or lose access during enumeration.
+      }
+      const id = "folder-" + createHash("sha256").update(real).digest("hex");
+      if (bot && !bot.projectIds.includes(id)) continue;
+      const folderPath = normalizeWorkspaceRoots(this.server, [path]).roots?.[0];
+      if (!folderPath || this.allowed(folderPath) !== real) continue;
+      seen.add(real);
+      result.push({ id, name: basename(real), roots: [real], folderPath });
+    }
+    return result;
+  }
+
+  key(bot: BotRecord): string {
+    return JSON.stringify(this.projects(bot).map(({ id, roots }) => [id, roots]).sort());
+  }
+
+  /** A saved reply may be summarized after its worker has stopped, but
+   * never after its approved roots have changed. */
+  assigned(bot: BotRecord, op: BotOperation): boolean {
+    return this.projects(bot).some(p => p.id === op.target?.projectId && sameRoots(p.roots, op.roots));
+  }
+
+  project(bot: BotRecord, id: string, worktree = false): BotProject {
+    const project = this.projects(bot).find(item => item.id === id);
+    requireBot(project, "scope_changed");
+    if (worktree) {
+      const dir = worktreesRoot(project.roots[0]);
+      requireBot(this.allowedReal(dir) && (!existsSync(dir) ||
+        (this.allowed(dir) === dir && statSync(dir).isDirectory())), "worktree_denied");
+    }
+    return project;
+  }
+
+  remember(session: SessionInfo, operation: BotOperation) {
+    this.started.set(session, operation);
+  }
+
+  origin(session: SessionInfo): BotOperation | undefined {
+    const live = this.started.get(session);
+    if (live && (!live.target?.conversationId ||
+        live.target.conversationId === session.claudeSessionId)) return live;
+    if (!session.claudeSessionId) return;
+    return this.store.worker(session.provider, session.claudeSessionId);
+  }
+
+  originLabel(origin?: BotOperation) {
+    if (!origin) return;
+    const owner = this.store.bots.find(item => item.id === origin.botId);
+    return { botId: origin.botId, operationId: origin.id, name: owner?.name, deleted: !owner };
+  }
+
+  targets(bot: BotRecord, claude: ReadonlySet<string> = new Set(), catalog = false): BotTarget[] {
+    const projects = this.projects(bot);
+    const roots = new Set(projects.flatMap(project => project.roots));
+    if (!roots.size) return [];
+    const manager = this.server.sessionManager;
+    const targets: BotTarget[] = [];
+    for (const summary of manager.list()) {
+      const session = manager.get(summary.id);
+      if (!session || !session.process.isRunning || session.status === "starting") continue;
+      if (session.provider === "claude" &&
+          (bot.provider !== "codex" || (!catalog && !claude.has(session.id)))) continue;
+      if (session.claudeSessionId && this.store.privateThreads.has(session.claudeSessionId)) continue;
+      const assignment = workspaceForRuntimeSession(this.server, session);
+      const primary = this.allowed(session.projectPath);
+      if (!primary || !roots.has(primary)) continue;
+      // A source, a worker reply and the facts learned from it must all
+      // belong to one assignment covering the entire conversation.
+      const extra = [...(assignment?.rootPaths ?? []), ...(session.additionalRoots ?? []),
+        ...(session.codexSettings?.additionalWritableRoots ?? [])].map(path => this.allowed(path));
+      const matches = projects.filter(p => (!assignment?.projectId || p.id === assignment.projectId) &&
+        p.roots.includes(primary) && extra.every(path => path && p.roots.includes(path)));
+      const project = matches.find(p => p.folderPath) ?? matches[0];
+      if (!project) continue;
+      if (session.worktreePath) {
+        const worktree = this.allowed(session.worktreePath);
+        if (!worktree || dirname(worktree) !== resolve(worktreesRoot(primary))) continue;
+      }
+      const owned = this.origin(session)?.botId === bot.id;
+      const canSend = session.provider !== "claude" && (owned || (!!manager.sessionMessenger &&
+        (session.provider !== "antigravity" || manager.relaysSessionToolsToAntigravity)));
+      targets.push({
+        sessionId: session.id, provider: session.provider, conversationId: session.claudeSessionId,
+        projectId: project.id, projectName: project.name, name: session.name?.trim() || session.provider + "-" + session.id,
+        status: session.status, checkedAt: Date.now(), owned, canSend,
+        ...(!catalog || session.provider !== "claude" ? { lastMessage: summary.lastMessage?.slice(0, 800) } : {}),
+      });
+    }
+    return targets;
+  }
+}

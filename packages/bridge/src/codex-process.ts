@@ -16,11 +16,12 @@ import type {
 } from "./parser.js";
 import {
   createCodexTransport,
+  StdioCodexTransport,
   buildCodexSpawnSpec,
   type CodexTransport,
 } from "./codex-transport.js";
 import type { SessionEnvResolver } from "./session-shell-env.js";
-import { codexActivity, codexAgentMessageText, codexUserDisplayText, codexVoiceSegment, compactCodexHistoryItem } from "./codex-history.js";
+import { codexActivity, codexAgentContent, codexUserDisplayText, codexVoiceSegment, compactCodexHistoryItem } from "./codex-history.js";
 import { codexThreadToSessionHistory } from "./sessions-index.js";
 import { codexCliJoinTarget } from "./codex-app-server-config.js";
 import {
@@ -72,14 +73,18 @@ export interface CodexStartOptions {
   autoReviewDisabledByPolicy?: boolean | null;
   /** Bridge tools for talking to other sessions (docs/session-messaging.md). */
   sessionTools?: SessionToolHost;
+  /** Internal, never accepted from a start message. */
+  coordinator?: { instructions: string; voice?: boolean; ephemeral?: boolean; restoreModelDefaults?: boolean };
 }
 
 export interface CodexProcessEvents {
   voice: [event: string, value?: string];
+  realtime: [method: string, params: Record<string, unknown>];
   message: [ServerMessage];
   status: [ProcessStatus];
   exit: [number | null];
   input_ready: [];
+  thread_name: [name: string];
   usage_limit: [retryAt?: number];
 }
 
@@ -302,6 +307,7 @@ export interface CodexConfigRequirements {
 
 export interface CodexModelMetadata {
   model: string;
+  isDefault?: boolean;
   supportedReasoningEfforts: string[];
   defaultReasoningEffort?: string;
   supportedServiceTiers: string[];
@@ -1148,6 +1154,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
           const serviceTierMetadata = extractCodexServiceTierMetadata(raw);
           models.push({
             model,
+            ...(raw.isDefault === true ? { isDefault: true } : {}),
             supportedReasoningEfforts: extractReasoningEfforts(raw),
             defaultReasoningEffort:
               typeof raw.defaultReasoningEffort === "string"
@@ -1403,7 +1410,9 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       `[codex-process] Starting app-server (cwd: ${projectPath}, sandbox: ${sandboxLog}, approval: ${approvalLog}, reviewer: ${reviewerLog}, model: ${options?.model ?? "default"}, collaboration: ${this._collaborationMode})`,
     );
 
-    const transport = createCodexTransport(projectPath, this.platform, this.accountServer ? accountSocketUrl(this.accountServer) : undefined);
+    const transport = options?.coordinator
+      ? new StdioCodexTransport(this.platform)
+      : createCodexTransport(projectPath, this.platform, this.accountServer ? accountSocketUrl(this.accountServer) : undefined);
     this.transport = transport;
 
     transport.on("data", (chunk: string) => {
@@ -2298,6 +2307,34 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       if (options?.profile) {
         threadConfig.profile = options.profile;
       }
+      if (options?.coordinator) {
+        // Disable inherited MCP servers by name. An empty map is merged
+        // with the user's config and would leave those servers enabled.
+        const { config } = await this.request("config/read", {
+          cwd: projectPath, includeLayers: false,
+        }) as { config: Record<string, unknown> };
+        // Omitting the model on resume keeps the thread's prior override.
+        // Resolve the provider default only when the user has cleared it.
+        if (options.coordinator.restoreModelDefaults && options.threadId && !requestedModel) {
+          const defaultModel = sanitizeCodexModel(config.model) ??
+            (await this.listAvailableModelMetadata()).find((model) => model.isDefault)?.model;
+          if (!defaultModel) throw new Error("Codex did not report a default model.");
+          threadParams.model = defaultModel;
+        }
+        threadConfig.mcp_servers = Object.fromEntries(
+          Object.keys(config.mcp_servers ?? {}).map(key => [key, { enabled: false }]),
+        );
+        threadConfig.features = Object.fromEntries([
+          "shell_tool", "unified_exec", "hooks", "apps", "plugins", "computer_use",
+          "browser_use", "multi_agent", "multi_agent_v2", "image_generation",
+          "view_image", "goals", "memories", "code_mode", "in_app_browser",
+          "remote_plugin", "skill_mcp_dependency_install", "default_mode_request_user_input",
+        ].map(key => [key, false]));
+        threadConfig.web_search = "disabled";
+        threadParams.developerInstructions = options.coordinator.instructions;
+        threadParams.environments = [];
+        if (options.coordinator.voice || options.coordinator.ephemeral) threadParams.ephemeral = true;
+      }
       const writableRoots = await this.resolveWritableRootsConfig(
         projectPath,
         options?.additionalWritableRoots,
@@ -2337,6 +2374,12 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       }
       const resolvedSettings =
         extractResolvedSettingsFromThreadResponse(response);
+      if (options?.coordinator && (
+        resolvedSettings.sandboxMode !== "read-only" ||
+        resolvedSettings.networkAccessEnabled !== false ||
+        resolvedSettings.approvalPolicy !== "never" ||
+        (options.threadId && options.threadId !== threadId)
+      )) throw new Error("Codex did not confirm a read-only bot sandbox.");
       // Rejoining a running thread can preserve its previous sandbox.
       if (networkAccess === false && (
         resolvedSettings.networkAccessEnabled === true ||
@@ -2453,6 +2496,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       this.setStatus("idle");
       this.resolveReadiness();
 
+      if (options?.coordinator) return await this.runInputLoop(options);
       // Fetch completion entities in background (non-blocking).
       this._projectPath = projectPath;
       setTimeout(() => {
@@ -2609,7 +2653,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
   }
 
   private scheduleCompletionFetchFromNotification(): void {
-    if (!this._projectPath || this.stopped) return;
+    if (!this._projectPath || this.stopped || this.launchOptions?.coordinator) return;
     if (Date.now() < this._completionFetchCooldownUntil) return;
     void this.fetchCompletionEntities(this._projectPath);
   }
@@ -3075,6 +3119,11 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     method: string,
     params: Record<string, unknown>,
   ): void {
+    if (this.launchOptions?.coordinator &&
+        (method !== "item/tool/call" || !this._threadId || params.threadId !== this._threadId)) {
+      this.respondToServerRequestError(id, -32601, "Unavailable to a Sozoro bot.");
+      return;
+    }
     switch (method) {
       case "item/commandExecution/requestApproval": {
         const toolUseId = this.extractToolUseId(params, id);
@@ -3283,12 +3332,28 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     }
   }
 
+  async realtime(
+    method: "start" | "appendText" | "appendSpeech" | "stop",
+    params: Record<string, unknown> = {},
+  ): Promise<void> {
+    if (!this.launchOptions?.coordinator?.voice || !this._threadId) {
+      throw new Error("No active bot call");
+    }
+    await this.request("thread/realtime/" + method, {
+      ...params, threadId: this._threadId,
+    }, method === "stop" ? 3000 : 20_000);
+  }
+
   private handleNotification(
     method: string,
     params: Record<string, unknown>,
   ): void {
     if (method.startsWith("thread/realtime/")) {
       if (params.threadId !== this._threadId || !this._threadId) return;
+      if (this.launchOptions?.coordinator?.voice) {
+        this.emit("realtime", method, params);
+        return;
+      }
       if (method === "thread/realtime/item/completed") {
         const voice = codexVoiceSegment(asRecord(params.item));
         if (voice?.role === "user") this.emitMessage({
@@ -3350,7 +3415,10 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       }
 
       case "thread/name/updated": {
-        // Name change notification — handled by session manager
+        if (params.threadId === this._threadId && typeof params.threadName === "string" &&
+            params.threadName.trim()) {
+          this.emit("thread_name", params.threadName.trim());
+        }
         break;
       }
 
@@ -4035,7 +4103,8 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
         const pendingText = usedUnknownPendingText
           ? (unknownPendingText ?? "")
           : (directPendingText ?? "");
-        const text = codexAgentMessageText(item, hasCompletedText ? completedText : pendingText);
+        const content = codexAgentContent(item, hasCompletedText ? completedText : pendingText);
+        const { text } = content;
         this.pendingAgentTextByItemId.delete(itemId);
         if (usedUnknownPendingText || matchedUnknownPendingText) {
           this.pendingAgentTextByItemId.delete(UNKNOWN_AGENT_ITEM_ID);
@@ -4063,7 +4132,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
           message: {
             id: itemId,
             role: "assistant",
-            content: [{ type: "text", text }],
+            content: [content],
             model: this.getMessageModel(),
           },
         });
@@ -5447,7 +5516,7 @@ function formatFileChangesWithDiff(changes: unknown): string {
 }
 
 function extractAgentText(item: Record<string, unknown>): string {
-  return codexAgentMessageText(item, extractAgentBody(item));
+  return codexAgentContent(item, extractAgentBody(item)).text;
 }
 
 function extractAgentBody(item: Record<string, unknown>): string {

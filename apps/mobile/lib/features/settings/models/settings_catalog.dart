@@ -127,6 +127,7 @@ abstract final class SettingsEntryIds {
   static const frostedGlass = 'frosted_glass';
   static const textDensity = 'text_density';
   static const multiPaneBreakpoint = 'multi_pane_breakpoint';
+  static const botDisplay = 'bot_display';
   static const codeFont = 'code_font';
   static const indentSize = 'indent_size';
   static const voiceInput = 'voice_input';
@@ -143,6 +144,7 @@ abstract final class SettingsEntryIds {
   static const aiSettingsFiles = 'ai_settings_files';
   static const antigravityPermissions = 'antigravity_permissions';
   static const autoRenameCodex = 'auto_rename_codex';
+  static const codexPersistent = 'codex_persistent';
   static const extendedCodexEfforts = 'extended_codex_efforts';
   static const showHiddenDirectories = 'show_hidden_directories';
   static const showBridgeName = 'show_bridge_name';
@@ -325,6 +327,12 @@ final List<SettingsEntry> settingsEntries = [
     keywords: 'text scale font size 文字 サイズ 拡大',
   ),
   SettingsEntry(
+    id: SettingsEntryIds.botDisplay,
+    category: SettingsCategory.appearance,
+    title: (l) => l.botDisplay,
+    keywords: 'bots assistant stories tabs 秘書 ボット ストーリー タブ',
+  ),
+  SettingsEntry(
     id: SettingsEntryIds.multiPaneBreakpoint,
     category: SettingsCategory.appearance,
     title: (l) => l.multiPaneBreakpoint,
@@ -439,6 +447,13 @@ final List<SettingsEntry> settingsEntries = [
     category: SettingsCategory.agents,
     title: (l) => l.showExtendedCodexEfforts,
     keywords: 'codex effort reasoning 推論',
+    visibleWhen: (v) => v.codexEnabled,
+  ),
+  SettingsEntry(
+    id: SettingsEntryIds.codexPersistent,
+    category: SettingsCategory.agents,
+    title: (l) => l.showCodexPersistent,
+    keywords: 'codex persistent infinity ∞ 長時間',
     visibleWhen: (v) => v.codexEnabled,
   ),
   SettingsEntry(

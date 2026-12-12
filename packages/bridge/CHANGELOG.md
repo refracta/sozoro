@@ -2,6 +2,38 @@
 
 All notable changes to `sozoro-bridge` (formerly `@ccpocket/bridge`) will be documented in this file.
 
+## [1.143.0] - 2026-12-13
+
+### Added
+
+- Bots can remember their role, your preferences and facts learned from assigned projects. You can review and remove individual memories in the app.
+- Choose a model and a supported reasoning level for each Codex or Antigravity bot. Changes take effect on the next request or call. Returning to provider defaults keeps the existing conversation.
+- Assign individual folders alongside registered projects and preview Codex Pets before choosing an icon.
+
+### Changed
+
+- Bots are enabled by default on the Bridge. An explicit `BRIDGE_BOTS=0` still disables them. Each device controls whether it shows bots, and unused bot services stay idle.
+
+### Fixed
+
+- Match each session to a single assignment that covers all its folders. Prefer an assigned folder for a single-folder session without an explicit project, so replies and project memories stay with the right assignment.
+
+## [1.142.0] - 2026-12-12
+
+### Added
+
+- Enable bots with `BRIDGE_BOTS=1` or the Bridge settings. Bots can check progress in assigned projects, delegate work to Codex and Antigravity sessions, and report changes through watches. Bots are off by default.
+- Keep request history and received replies across restarts. Flag interrupted requests for review. Recent and pinned workers retain links to the original bot request.
+- Send immediate follow-ups to running workers without asking for a separate reply, even while the first request is pending.
+- Try voice calls with Codex bots by also setting `BRIDGE_BOT_CALLS=1`. Calls require an account with access to the experimental Codex Realtime API.
+- Claude and Antigravity sessions can post optional questions with `ask_user_async` and continue working, even when session messaging is disabled.
+
+### Fixed
+
+- Preserve Codex permissions when resuming a thread without saved permission details.
+- Start naming Codex sessions on the first response and retry failed title generation.
+- Avoid duplicating Codex questions when restoring a conversation.
+
 ## [1.141.0] - 2026-12-12
 
 ### Added

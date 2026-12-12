@@ -1,4 +1,28 @@
-# Codex app-server API migration (0.153.4)
+# Codex app-server API migration
+
+## Paginated history and thread options (0.177.3)
+
+Checked against `codex app-server generate-ts --experimental` and isolated
+stdio sessions. New threads already default to paginated history. Keep
+`persistExtendedHistory` for older servers and the existing bounded page
+reader. Preserve item entry timestamps in milliseconds, falling back to
+turn timestamps in seconds. Async agent questions render as text with
+options so the user can answer in chat. They have no pending RPC id.
+Activity, sleep and image-view records use existing tool messages.
+
+Start and resume take `config.web_search` and
+`config.sandbox_workspace_write.network_access`. The server ignored a
+top-level `sandboxPolicy` in a start probe. Apply network overrides only
+to workspace-write outside named profiles and Custom. A fresh process
+resumed with the requested restriction. Rejoining an already running
+thread retained its prior grant, so reject that mismatch before input.
+
+Older mobile versions sent `networkAccessEnabled: true` by default.
+Start and resume now require the additional `workspaceNetworkOptIn: true`
+for a grant. Older Bridges ignore the extra field. Older stored mobile
+defaults lack provenance, so the new switch starts off and saves its
+selection under `workspaceNetworkAccess`. A user who previously enabled
+this setting must select it again.
 
 ## Full Access handoff to Desktop (0.157.0)
 
@@ -92,3 +116,27 @@ with profile and reasoning overrides), existing blocking/non-blocking question
 lifecycle tests, 10 Flutter pending-input state tests, TypeScript checking,
 and an isolated 0.163.0 ephemeral
 `thread/start` smoke test. No model turn or production Bridge restart is needed.
+
+## Sozoro with codex-cli 0.177.3
+
+Checked the installed app-server types (including experimental types) and
+read-only thread/turns/list with full items. Default mode can produce
+request_user_input_async. All five such items in the reported thread were
+agentMessage with delivery=async, questions and their Markdown rendering
+already in text. There is no pending request ID. Bridge carries optional
+asyncInput on the text block for live and restored messages. Older clients
+still see one Markdown copy. The app posts quoted answers as ordinary input
+(steer during a turn), so no approval state is created. A later user message
+quoting the first question is a display hint for answered cards only. Codex
+does not provide an answer ID here. The separate requestUserInput RPC still
+uses answer and server resolution. Only explicit isBlocking=false moves its
+active form into chat. Missing flags and tool approvals stay blocking.
+
+When all permission fields are absent, omit the permission overrides on
+thread/resume and use its resolved settings. Do not infer elevated access
+from another session or a new-session default.
+
+thread/name/set and thread/name/updated expose persistence and changes.
+getConversationSummary returns a preview, not a title generator. Until a
+generator is exposed, opt-in naming uses an ephemeral Codex helper on first
+assistant output with one bounded retry. Manual naming stops further attempts.

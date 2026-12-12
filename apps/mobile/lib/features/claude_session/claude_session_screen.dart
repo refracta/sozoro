@@ -1,4 +1,5 @@
 import '../../widgets/shortcut_tooltip.dart';
+import '../bots/bot_calls.dart';
 import '../chat_session/widgets/lite_mode_controls.dart';
 import '../explore/explore_screen.dart';
 import '../file_browser/file_browser_reference.dart';
@@ -8,6 +9,7 @@ import 'dart:async';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -28,6 +30,7 @@ import '../../utils/composer_tokens.dart';
 import '../../services/notification_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/diff_parser.dart';
+import '../../utils/exit_plan_text.dart';
 import '../../utils/platform_helper.dart';
 import '../chat_session/widgets/session_terminal_menu_item.dart';
 import '../session_list/workspace_shell_screen.dart';
@@ -1048,6 +1051,7 @@ class _ChatScreenBody extends HookWidget {
                     inPlanMode: inPlanMode,
                   ),
                   actions: [
+                    SessionCallButton(sessionId: sessionId),
                     if (effectiveProjectPath != null)
                       ShortcutTooltip(
                         message: 'Explore',
@@ -1434,9 +1438,9 @@ class _ChatScreenBody extends HookWidget {
                                         appColors: appColors,
                                         pendingPermission: pendingPermission,
                                         isPlanApproval: isPlanApproval,
-                                        useSessionApprovalLabel: context
-                                            .read<ChatSessionCubit>()
-                                            .isAntigravity,
+                                        // Claude, Codex and Antigravity rules
+                                        // all last for the session only.
+                                        useSessionApprovalLabel: true,
                                         planFeedbackController:
                                             planFeedbackController,
                                         onApprove: approveToolUse,
@@ -1725,6 +1729,13 @@ String? extractPlanText(
   List<ChatEntry> entries, {
   PermissionRequestMessage? pendingPermission,
 }) {
+  // The plan Claude Code presents for approval comes with the request.
+  if (pendingPermission != null &&
+      pendingPermission.toolName == 'ExitPlanMode') {
+    final plan = pendingPermission.input['plan']?.toString();
+    if (plan != null && plan.isNotEmpty) return plan;
+  }
+  final plans = resolveExitPlanTexts(entries);
   for (var i = entries.length - 1; i >= 0; i--) {
     final entry = entries[i];
     if (entry is ServerChatEntry && entry.message is AssistantServerMessage) {
@@ -1739,23 +1750,13 @@ String? extractPlanText(
             .map((c) => c.text)
             .join('\n\n');
         if (textPlan.split('\n').length >= 10) return textPlan;
-        // Fall back: search ALL entries for a Write tool targeting .claude/plans/
-        final writtenPlan = findPlanFromWriteTool(entries);
-        if (writtenPlan != null) return writtenPlan;
+        // The request's plan, the call's own plan, or the plan file written
+        // before this call (not a later revision).
+        final resolved = exitPlanTextFor(entry, plans);
+        if (resolved != null) return resolved;
         if (textPlan.trim().isNotEmpty) return textPlan;
-        for (final c in contents) {
-          if (c is ToolUseContent && c.name == 'ExitPlanMode') {
-            final plan = c.input['plan']?.toString();
-            if (plan != null && plan.isNotEmpty) return plan;
-          }
-        }
       }
     }
-  }
-  if (pendingPermission != null &&
-      pendingPermission.toolName == 'ExitPlanMode') {
-    final plan = pendingPermission.input['plan']?.toString();
-    if (plan != null && plan.isNotEmpty) return plan;
   }
   for (var i = entries.length - 1; i >= 0; i--) {
     final entry = entries[i];
@@ -1765,26 +1766,6 @@ String? extractPlanText(
         final plan = perm.input['plan']?.toString();
         if (plan != null && plan.isNotEmpty) return plan;
       }
-    }
-  }
-  return null;
-}
-
-/// Search all entries for a Write tool that targets `.claude/plans/` and
-/// return its `content` input.  The Write tool is often in a different
-/// [AssistantServerMessage] than the ExitPlanMode tool use.
-String? findPlanFromWriteTool(List<ChatEntry> entries) {
-  for (var i = entries.length - 1; i >= 0; i--) {
-    final entry = entries[i];
-    if (entry is! ServerChatEntry) continue;
-    final msg = entry.message;
-    if (msg is! AssistantServerMessage) continue;
-    for (final c in msg.message.content) {
-      if (c is! ToolUseContent || c.name != 'Write') continue;
-      final filePath = c.input['file_path']?.toString() ?? '';
-      if (!filePath.contains('.claude/plans/')) continue;
-      final content = c.input['content']?.toString();
-      if (content != null && content.isNotEmpty) return content;
     }
   }
   return null;

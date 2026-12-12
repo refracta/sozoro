@@ -36,7 +36,7 @@ class _BridgeWithCodexModels extends BridgeService {
 
   @override
   Map<String, List<String>> get codexModelReasoningEfforts => const {
-    'gpt-5.6-sol': ['xhigh', 'ultra'],
+    'gpt-5.6-sol': ['xhigh', 'ultra', 'persistent'],
     'gpt-5.4-mini': ['low', 'medium'],
   };
 
@@ -1469,6 +1469,7 @@ void main() {
                   bridge: bridge,
                   recentProjects: [(path: '/test/proj', name: 'proj')],
                   showExtendedCodexEfforts: true,
+                  showCodexPersistent: true,
                   initialParams: NewSessionParams(
                     projectPath: '/test/proj',
                     provider: Provider.codex,
@@ -1488,10 +1489,31 @@ void main() {
       await tester.pumpAndSettle();
 
       final slider = find.byKey(const ValueKey('dialog_codex_effort_slider'));
+      final toggle = find.byKey(
+        const ValueKey('dialog_codex_effort_slider_persistent'),
+      );
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('Persistent'), findsOneWidget);
+      final active = tester.getRect(slider);
+      await tester.dragFrom(
+        tester.getCenter(toggle),
+        Offset(-active.width * 0.32, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Ultra'), findsOneWidget);
+      final regularBounds = tester.getRect(slider);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.dragFrom(tester.getCenter(toggle), Offset(-active.width, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('None'), findsOneWidget);
       final sliderRect = tester.getRect(slider);
       await tester.tapAt(Offset(sliderRect.right - 8, sliderRect.center.dy));
       await tester.pumpAndSettle();
 
+      expect(tester.getRect(slider), regularBounds);
       expect(
         tester
             .widget<Text>(

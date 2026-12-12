@@ -40,6 +40,12 @@ class _PausedBridgeStub extends BridgeService {
   final _connController = StreamController<BridgeConnectionState>.broadcast();
   BridgeConnectionState _state;
   bool _paused;
+  int usageRequests = 0;
+
+  @override
+  void requestUsage({bool refreshAntigravity = false}) {
+    usageRequests++;
+  }
 
   _PausedBridgeStub({
     BridgeConnectionState initialState = BridgeConnectionState.connected,
@@ -309,6 +315,24 @@ void main() {
         expect(find.byType(SessionListLoadingView), findsNothing);
         final initialHomeElement = tester.element(homeFinder);
 
+        void sendCodexUsage(int used) => servers.last.sendText(
+          jsonEncode({
+            'type': 'usage_result',
+            'providers': [
+              {
+                'provider': 'codex',
+                'fiveHour': {
+                  'utilization': used,
+                  'resetsAt': '2026-12-12T14:00:00Z',
+                },
+              },
+            ],
+          }),
+        );
+        sendCodexUsage(20);
+        await pumpUi(tester);
+        expect(find.textContaining('80%', findRichText: true), findsWidgets);
+
         // 1. Background suspend: socket closes, state becomes disconnected with
         //    isBackgroundConnectionPaused == true. HomeContent stays mounted —
         //    no ConnectForm flash and no skeleton.
@@ -358,6 +382,11 @@ void main() {
         // the exact same HomeContent element mounted.
         final (client, server) = fakes();
         servers.add(server);
+        final usageRequest = server.events.firstWhere(
+          (event) =>
+              event is TextDataReceived &&
+              jsonDecode(event.text)['type'] == 'get_usage',
+        );
         await tester.runAsync(() async {
           pendingHandshake.complete(client);
           await bridge.connectionStatus
@@ -372,6 +401,20 @@ void main() {
           identical(tester.element(homeFinder), initialHomeElement),
           isTrue,
         );
+
+        // Finish protocol negotiation after the transport reconnects.
+        server.sendText(jsonEncode({'type': 'session_list', 'sessions': []}));
+        await pumpUi(tester);
+        await expectLater(usageRequest, completes);
+        sendCodexUsage(42);
+        await pumpUi(tester);
+        expect(
+          bridge.lastUsageResult?.providers.single.fiveHour?.utilization,
+          42,
+        );
+
+        expect(find.textContaining('58%', findRichText: true), findsWidgets);
+        expect(find.textContaining('80%', findRichText: true), findsNothing);
 
         // 3. Explicit disconnect returns cleanly to the machine picker.
         bridge.disconnect();
@@ -475,6 +518,10 @@ void main() {
         );
         await pumpUi(tester);
 
+        final initialRequests = bridge.usageRequests;
+        await tester.pump(const Duration(minutes: 5));
+        expect(bridge.usageRequests, initialRequests + 1);
+
         shellKey.currentState!.openSetupGuideCenter();
         await pumpUi(tester);
         expect(find.byType(SetupGuideScreen), findsOneWidget);
@@ -488,6 +535,10 @@ void main() {
         await pumpUi(tester);
         expect(find.byType(SetupGuideScreen), findsOneWidget);
         expect(find.byType(ConnectForm), findsNothing);
+
+        final pausedRequests = bridge.usageRequests;
+        await tester.pump(const Duration(minutes: 5));
+        expect(bridge.usageRequests, pausedRequests);
 
         // Returning to foreground (fast reconnect) keeps overlay intact.
         bridge.emitState(

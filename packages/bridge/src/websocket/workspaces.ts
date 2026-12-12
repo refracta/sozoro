@@ -53,6 +53,7 @@ export function runtimeSessionWithWorkspace(
   const workspace = session
     ? workspaceForRuntimeSession(server, session)
     : undefined;
+  const botOrigin = session && server.bots?.scope.originLabel(server.bots.scope.origin(session));
   const terminalCount = terminalCountForSession(
     server,
     summary,
@@ -60,6 +61,7 @@ export function runtimeSessionWithWorkspace(
   );
   return {
     ...summary,
+    ...(botOrigin ? { botOrigin } : {}),
     ...(workspace ? { workspace } : {}),
     ...(terminalCount > 0 ? { terminalCount } : {}),
   };

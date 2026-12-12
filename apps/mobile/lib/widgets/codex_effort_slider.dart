@@ -410,6 +410,7 @@ class SettingsLevelSlider<T> extends StatelessWidget {
   final T value;
   final String Function(T) labelOf;
   final ValueChanged<T> onChanged;
+  final ValueChanged<T>? onChangeEnd;
   final String sliderKey;
 
   const SettingsLevelSlider({
@@ -417,6 +418,7 @@ class SettingsLevelSlider<T> extends StatelessWidget {
     required this.levels,
     required this.value,
     required this.labelOf,
+    this.onChangeEnd,
     required this.onChanged,
     required this.sliderKey,
   });
@@ -450,6 +452,9 @@ class SettingsLevelSlider<T> extends StatelessWidget {
             max: (levels.length - 1).toDouble(),
             divisions: levels.length > 1 ? levels.length - 1 : null,
             label: labelOf(levels[sliderIndex]),
+            onChangeEnd: onChangeEnd == null
+                ? null
+                : (raw) => onChangeEnd!(levels[raw.round()]),
             onChanged: levels.length < 2
                 ? null
                 : (raw) {
@@ -471,6 +476,8 @@ class CodexEffortSlider extends StatelessWidget {
   final ValueChanged<ReasoningEffort> onChanged;
   final String sliderKey;
   final bool includeExtended;
+  final bool showPersistent;
+  final ReasoningEffort? previousEffort;
 
   const CodexEffortSlider({
     super.key,
@@ -479,6 +486,8 @@ class CodexEffortSlider extends StatelessWidget {
     required this.onChanged,
     required this.sliderKey,
     this.includeExtended = false,
+    this.showPersistent = false,
+    this.previousEffort,
   });
 
   @override
@@ -487,46 +496,130 @@ class CodexEffortSlider extends StatelessWidget {
       efforts,
       includeExtended: includeExtended,
     );
-    final selectedIndex = quickEfforts.indexOf(value);
-    final sliderIndex = selectedIndex < 0
-        ? quickEfforts.length - 1
-        : selectedIndex;
+    final persistent = value == ReasoningEffort.persistent;
+    final offerPersistent =
+        showPersistent && efforts.contains(ReasoningEffort.persistent);
     final cs = Theme.of(context).colorScheme;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      child: SliderTheme(
-        data: SliderTheme.of(context).copyWith(
-          trackHeight: 7,
-          activeTrackColor: cs.primary,
-          inactiveTrackColor: cs.surfaceContainerHighest,
-          thumbColor: cs.primary,
-          overlayColor: cs.primary.withValues(alpha: 0.12),
-          tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 2),
-          activeTickMarkColor: cs.onPrimary.withValues(alpha: 0.45),
-          inactiveTickMarkColor: cs.onSurfaceVariant.withValues(alpha: 0.45),
-        ),
-        child: Semantics(
-          label: 'Effort',
-          value: value.label,
-          child: Slider(
-            key: ValueKey(sliderKey),
-            value: sliderIndex.toDouble(),
-            min: 0,
-            max: (quickEfforts.length - 1).toDouble(),
-            divisions: quickEfforts.length > 1 ? quickEfforts.length - 1 : null,
-            label: quickEfforts[sliderIndex].label,
-            onChanged: quickEfforts.length < 2
-                ? null
-                : (raw) {
-                    final next = quickEfforts[raw.round()];
-                    if (next == value) return;
-                    HapticFeedback.selectionClick();
-                    onChanged(next);
-                  },
+    void toggle() {
+      HapticFeedback.selectionClick();
+      onChanged(
+        persistent
+            ? preferredCodexEffort(
+                efforts.where((e) => e != ReasoningEffort.persistent).toList(),
+                current: previousEffort,
+              )
+            : ReasoningEffort.persistent,
+      );
+    }
+
+    if (persistent) {
+      return _PersistentEffortSlider(
+        efforts: quickEfforts,
+        sliderKey: sliderKey,
+        onChanged: onChanged,
+        onToggle: toggle,
+      );
+    }
+    final slider = SettingsLevelSlider<ReasoningEffort>(
+      levels: quickEfforts,
+      value: value,
+      labelOf: (effort) => effort.label,
+      onChanged: onChanged,
+      sliderKey: sliderKey,
+    );
+    if (!offerPersistent) return slider;
+    return Row(
+      children: [
+        Expanded(child: slider),
+        Padding(
+          padding: const EdgeInsets.only(right: 12, bottom: 8),
+          child: IconButton(
+            key: ValueKey('${sliderKey}_persistent'),
+            tooltip: 'Persistent',
+            style: IconButton.styleFrom(
+              foregroundColor: cs.onSurfaceVariant,
+              backgroundColor: cs.surfaceContainerHighest,
+            ),
+            icon: const Icon(Icons.all_inclusive_rounded),
+            onPressed: toggle,
           ),
         ),
-      ),
+      ],
+    );
+  }
+}
+
+/// Only the active mode has a final Persistent stop. Keep this scale stable
+/// throughout a drag, then commit the selected lower level on release.
+class _PersistentEffortSlider extends StatefulWidget {
+  final List<ReasoningEffort> efforts;
+  final String sliderKey;
+  final ValueChanged<ReasoningEffort> onChanged;
+  final VoidCallback onToggle;
+
+  const _PersistentEffortSlider({
+    required this.efforts,
+    required this.sliderKey,
+    required this.onChanged,
+    required this.onToggle,
+  });
+
+  @override
+  State<_PersistentEffortSlider> createState() =>
+      _PersistentEffortSliderState();
+}
+
+class _PersistentEffortSliderState extends State<_PersistentEffortSlider> {
+  ReasoningEffort _preview = ReasoningEffort.persistent;
+  bool _moved = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final levels = [...widget.efforts, ReasoningEffort.persistent];
+    return Stack(
+      children: [
+        SettingsLevelSlider<ReasoningEffort>(
+          levels: levels,
+          value: _preview,
+          labelOf: (effort) => effort.label,
+          sliderKey: widget.sliderKey,
+          onChanged: (next) {
+            _moved = true;
+            setState(() => _preview = next);
+          },
+          onChangeEnd: (next) {
+            if (next != ReasoningEffort.persistent) {
+              widget.onChanged(next);
+            } else if (!_moved) {
+              widget.onToggle();
+            }
+            _moved = false;
+            setState(() => _preview = ReasoningEffort.persistent);
+          },
+        ),
+        if (_preview == ReasoningEffort.persistent)
+          PositionedDirectional(
+            end: 12,
+            top: 0,
+            bottom: 8,
+            child: IgnorePointer(
+              child: Center(
+                child: Container(
+                  key: ValueKey('${widget.sliderKey}_persistent'),
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: cs.primary,
+                  ),
+                  child: Icon(Icons.all_inclusive_rounded, color: cs.onPrimary),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

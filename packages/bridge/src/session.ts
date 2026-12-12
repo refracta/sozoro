@@ -1,4 +1,5 @@
 import { isCodexVoiceUuid } from "./codex-history.js";
+import { questionOnlyServer, withAsyncQuestion } from "./async-question.js";
 import { currentGitBranch } from "./git-project-state.js";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -75,6 +76,7 @@ import {
 } from "./session-messaging.js";
 import { nextCodexUserTurnUuid } from "./websocket/shared.js";
 import { SessionToolRelay } from "./session-tool-relay.js";
+import { WorkerMailbox } from "./bots/worker-mailbox.js";
 import { resolveSessionEnv } from "./session-shell-env.js";
 import type { WorktreeStore } from "./worktree-store.js";
 import {
@@ -91,6 +93,8 @@ export interface WorktreeOptions {
 
 export interface SessionInfo {
   id: string;
+  /** All provider roots, including ad-hoc roots outside a saved project. */
+  additionalRoots?: string[];
   process: SdkProcess | CodexProcess | AntigravityProcess;
   provider: Provider;
   history: ServerMessage[];
@@ -178,10 +182,10 @@ export interface SessionInfo {
   codexOrderedHistoryEntries?: HistoryEntry[];
   /** Bridge history revision covered by codexOrderedHistoryEntries. */
   codexOrderedHistoryRevision?: number;
-  /** Whether to generate a session name after the first completed turn. */
+  /** Whether to generate a session name after the first assistant response. */
   autoRename?: boolean;
-  /** Prevents automatic rename from running more than once. */
-  autoRenameAttempted?: boolean;
+  autoRenameAttempts?: number;
+  autoRenamePending?: boolean;
   /**
    * `name` is the title Claude gave the session, not a name the user chose.
    * Such a name is shown but never saved as the session's custom title.
@@ -233,6 +237,7 @@ export function providerLabel(provider: Provider): string {
 
 export interface SessionSummary {
   id: string;
+  botOrigin?: { botId: string; operationId: string; name?: string; deleted: boolean };
   provider: Provider;
   projectPath: string;
   claudeSessionId?: string;
@@ -449,6 +454,7 @@ function sessionPeer(session: SessionInfo): SessionPeer {
 function replyOutcomeSince(
   session: SessionInfo,
   seq: number,
+  strict = false,
 ): SessionReplyOutcome {
   let text = "";
   let failed = false;
@@ -473,6 +479,7 @@ function replyOutcomeSince(
       failed = true;
     }
   }
+  if (strict && failed) return { kind: "error" };
   if (text) return { kind: "text", text };
   return failed ? { kind: "error" } : { kind: "empty" };
 }
@@ -572,6 +579,21 @@ export class SessionManager {
   private idleEvictionTimer: ReturnType<typeof setInterval>;
   /** Null unless session messaging is enabled (docs/session-messaging.md). */
   private messenger: SessionMessenger | null = null;
+  readonly workers = new WorkerMailbox(this.sessionMessengerHost(true));
+  private workerRelay?: SessionToolRelay;
+  private workerRelayReady?: Promise<void>;
+
+  /** Worker-only MCP relay when ordinary Antigravity messaging is off. */
+  async prepareWorkerRelay(): Promise<void> {
+    if (this.sessionToolRelay?.isReady) return;
+    this.workerRelay ??= new SessionToolRelay();
+    this.workerRelayReady ??= this.workerRelay.start().catch(error => {
+      this.workerRelay = undefined;
+      this.workerRelayReady = undefined;
+      throw error;
+    });
+    await this.workerRelayReady;
+  }
   /** Hands the tools to Antigravity; null when it does not take part. */
   private sessionToolRelay: SessionToolRelay | null = null;
   private sessionToolTokens = new Map<string, string>();
@@ -682,7 +704,7 @@ export class SessionManager {
     worktreeOpts?: WorktreeOptions,
     provider?: Provider,
     codexOptions?: CodexStartOptions,
-    creationOptions?: { deferProcessMessages?: boolean },
+    creationOptions?: { deferProcessMessages?: boolean; botWorker?: boolean },
     antigravityOptions?: AntigravityStartOptions,
   ): string {
     const id = randomUUID().slice(0, 8);
@@ -739,6 +761,10 @@ export class SessionManager {
         );
       } catch (err) {
         console.error(`[session] Failed to create worktree:`, err);
+        if (creationOptions?.botWorker) {
+          this.processMessageDelivery.delete(id);
+          throw err;
+        }
         // Fall through to use original projectPath
       }
     }
@@ -752,6 +778,8 @@ export class SessionManager {
       id,
       process: proc,
       provider: effectiveProvider,
+      additionalRoots: effectiveCodexOptions?.additionalWritableRoots ??
+        antigravityOptions?.additionalDirectories ?? options?.additionalDirectories,
       history: [],
       historyEntries: [],
       historyRevision: 0,
@@ -1169,6 +1197,7 @@ export class SessionManager {
           this.scheduleAutoRename(session);
           this.scheduleClaudeTitleLookup(session, [0, 5_000]);
         } else if (msg.type === "assistant") {
+          this.scheduleAutoRename(session);
           // Claude writes its title a few seconds after the first prompt,
           // without announcing it.
           this.scheduleClaudeTitleLookup(session, [1_000, 4_000, 15_000]);
@@ -1293,6 +1322,13 @@ export class SessionManager {
       });
     }
 
+    if (proc instanceof CodexProcess) {
+      proc.on("thread_name", (name: string) => {
+        if (this.sessions.get(id) !== session || session.name === name) return;
+        this.renameSession(id, name);
+        this.onSessionUpdated?.(id);
+      });
+    }
     proc.on("usage_limit", (retryAt?: number) => {
       if (this.sessions.get(id) !== session) return;
       session.usageLimitRevision = (session.usageLimitRevision ?? 0) + 1;
@@ -1314,11 +1350,12 @@ export class SessionManager {
       // The user's queued input goes first; messages from other sessions
       // wait for the next free moment.
       this.drainQueuedInput(session);
-      if (this.sessions.get(id) !== session || !this.messenger) return;
+      if (this.sessions.get(id) !== session || (!this.messenger && !this.workers.waiting(id))) return;
       if (this.hasPendingMessages(id)) {
         void this.notifySessionTurnEnd(session);
       } else {
-        this.messenger.onTurnEnd(id);
+        this.workers.turnEnded(id);
+        this.messenger?.onTurnEnd(id);
       }
     });
 
@@ -1328,6 +1365,7 @@ export class SessionManager {
       session.usageLimitTimer = undefined;
       session.usageLimitUntil = undefined;
       session.queuedInput = undefined;
+      this.workers.gone(id);
       this.messenger?.onSessionGone(sessionPeer(session));
       this.revokeSessionToolToken(id);
       // Add status message to history so it stays in sync with session.status
@@ -1404,7 +1442,11 @@ export class SessionManager {
     }
 
     try {
-      const sessionTools = this.messenger?.toolsFor(id);
+      const normal = effectiveProvider === "antigravity" && !this.sessionToolRelay
+        ? undefined : this.messenger?.toolsFor(id);
+      const sessionTools = (creationOptions?.botWorker || (normal && effectiveProvider !== "claude"))
+        ? this.workers.tools(id, normal)
+        : normal;
       if (proc instanceof CodexProcess) {
         proc.start(
           effectiveCwd,
@@ -1413,9 +1455,12 @@ export class SessionManager {
             : effectiveCodexOptions,
         );
       } else if (proc instanceof AntigravityProcess) {
+        const relay = creationOptions?.botWorker && !this.sessionToolRelay?.isReady
+          ? this.workerRelay : this.sessionToolRelay;
         const relayed = sessionTools
-          ? this.sessionToolRelay?.register(sessionTools)
+          ? relay?.register(creationOptions?.botWorker ? sessionTools : withAsyncQuestion(sessionTools))
           : undefined;
+        if (creationOptions?.botWorker && !relayed) throw new Error("Worker relay is unavailable.");
         if (relayed) this.sessionToolTokens.set(id, relayed.token);
         else if (sessionTools && this.sessionToolRelay) {
           console.warn(
@@ -1426,12 +1471,12 @@ export class SessionManager {
           effectiveCwd,
           relayed
             ? { ...antigravityOptions, sessionToolServer: relayed.server }
-            : antigravityOptions,
+            : { ...antigravityOptions, sessionToolServer: questionOnlyServer() },
         );
       } else {
         proc.start(
           effectiveCwd,
-          sessionTools ? { ...options, sessionTools } : options,
+          { ...options, sessionTools: creationOptions?.botWorker ? sessionTools : withAsyncQuestion(sessionTools) },
         );
       }
     } catch (error) {
@@ -1560,6 +1605,7 @@ export class SessionManager {
   }
 
   private revokeSessionToolToken(sessionId: string): void {
+    this.workerRelay?.revoke(this.sessionToolTokens.get(sessionId));
     this.sessionToolRelay?.revoke(this.sessionToolTokens.get(sessionId));
     this.sessionToolTokens.delete(sessionId);
   }
@@ -1591,7 +1637,7 @@ export class SessionManager {
     this.sessionDeliveryBlocked = blocked;
   }
 
-  private sessionMessengerHost(): SessionMessengerHost {
+  sessionMessengerHost(worker = false): SessionMessengerHost {
     return {
       get: (sessionId) => {
         const session = this.sessions.get(sessionId);
@@ -1627,7 +1673,7 @@ export class SessionManager {
       },
       replySince: (sessionId, seq) => {
         const session = this.sessions.get(sessionId);
-        return session ? replyOutcomeSince(session, seq) : { kind: "empty" };
+        return session ? replyOutcomeSince(session, seq, worker) : { kind: "empty" };
       },
       recent: (sessionId, limit) => {
         const session = this.sessions.get(sessionId);
@@ -1646,14 +1692,14 @@ export class SessionManager {
 
   /** The turn-end hook, once everything the turn produced is in the history. */
   private async notifySessionTurnEnd(session: SessionInfo): Promise<void> {
-    if (!this.messenger) return;
     // Messages with images are recorded asynchronously; reading the reply
     // before they land would return an earlier text, or none.
     while (this.hasPendingMessages(session.id)) {
       await this.waitForPendingMessages(session.id);
     }
     if (this.sessions.get(session.id) !== session) return;
-    this.messenger.onTurnEnd(session.id);
+    this.workers.turnEnded(session.id);
+    this.messenger?.onTurnEnd(session.id);
   }
 
   /**
@@ -1674,11 +1720,13 @@ export class SessionManager {
       return;
     }
     this.userInputsInFlight.delete(sessionId);
+    this.workers.poke(sessionId);
     this.messenger?.poke(sessionId);
   }
 
   /** The user stopped the running turn. */
   noteUserInterrupt(sessionId: string): void {
+    this.workers.interrupt(sessionId);
     this.messenger?.onInterrupted(sessionId);
   }
 
@@ -2035,12 +2083,11 @@ export class SessionManager {
         return pending ? [pending] : [];
       })();
     // Non-blocking questions remain answerable after the turn is idle.
-    const pendingInput = processPendingPermissions.find(
-      (pending) =>
-        session.status === "waiting_approval" ||
-        (pending.toolName === "AskUserQuestion" &&
-          pending.input.isBlocking === false),
-    );
+    const optional = (pending: (typeof processPendingPermissions)[number]) =>
+      pending.toolName === "AskUserQuestion" && pending.input.isBlocking === false;
+    const pendingInput = session.status === "waiting_approval"
+      ? processPendingPermissions.find(pending => !optional(pending)) ?? processPendingPermissions[0]
+      : processPendingPermissions.find(optional);
     const executionMode =
       session.process instanceof SdkProcess
         ? session.process.permissionMode === "bypassPermissions"
@@ -2172,7 +2219,7 @@ export class SessionManager {
       const blocks: SessionHistoryContentItem[] = msg.message.content.map(
         (block) =>
           block.type === "text"
-            ? { type: "text", text: block.text }
+            ? { ...block }
             : block.type === "thinking"
               ? { type: "thinking", thinking: block.thinking }
               : {
@@ -2565,23 +2612,25 @@ export class SessionManager {
     return true;
   }
 
-  private scheduleAutoRename(session: SessionInfo): void {
+  private scheduleAutoRename(session: SessionInfo, delayMs = 0): void {
     if (!this.shouldAutoRename(session)) return;
-    session.autoRenameAttempted = true;
+    session.autoRenamePending = true;
+    session.autoRenameAttempts = (session.autoRenameAttempts ?? 0) + 1;
     setTimeout(() => {
       void this.autoRenameSession(session).catch((err) => {
-        console.warn(
-          `[session] Failed to auto-rename session ${session.id}:`,
-          err,
-        );
+        console.warn(`[session] Failed to auto-rename session ${session.id}:`, err);
+      }).finally(() => {
+        session.autoRenamePending = false;
+        if (this.sessions.get(session.id) === session && this.shouldAutoRename(session)) {
+          this.scheduleAutoRename(session, 5_000);
+        }
       });
-    }, 0);
+    }, delayMs).unref?.();
   }
 
   private shouldAutoRename(session: SessionInfo): boolean {
-    if (!session.autoRename || session.autoRenameAttempted || session.name) {
-      return false;
-    }
+    if (!session.autoRename || session.autoRenamePending || session.name ||
+        (session.autoRenameAttempts ?? 0) >= 2) return false;
     if (this.isInternalAutoRenameSession(session)) return false;
     return buildAutoRenameTranscript(session.history) !== null;
   }
@@ -2598,7 +2647,7 @@ export class SessionManager {
   }
 
   private async autoRenameSession(session: SessionInfo): Promise<void> {
-    if (session.name) return;
+    if (!session.autoRename || session.name || this.sessions.get(session.id) !== session) return;
     const transcript = buildAutoRenameTranscript(session.history);
     if (!transcript) return;
 
@@ -2607,12 +2656,12 @@ export class SessionManager {
       projectPath: session.worktreePath ?? session.projectPath,
       transcript,
     });
-    if (!name || session.name) return;
+    if (!name || !session.autoRename || session.name) return;
     // The CLI can take a while; skip if the session was destroyed meanwhile.
     if (this.sessions.get(session.id) !== session) return;
 
     const persisted = await this.persistSessionName(session, name);
-    if (!persisted || session.name) return;
+    if (!persisted || !session.autoRename || session.name) return;
     session.name = name;
     this.onSessionUpdated?.(session.id);
   }
@@ -2723,6 +2772,7 @@ export class SessionManager {
     session.usageLimitTimer = undefined;
     session.lastActivityAt = new Date();
     this.broadcastQueue(session);
+    this.workers.poke(id);
     this.messenger?.poke(id);
     return true;
   }
@@ -2907,6 +2957,7 @@ export class SessionManager {
     session.queuedInput = { ...session.queuedInput, retryAt: undefined, waitingForUsageLimit: undefined };
     this.broadcastQueue(session);
     this.drainQueuedInput(session);
+    this.workers.poke(session.id);
     this.messenger?.poke(session.id);
   }
 
@@ -3233,9 +3284,9 @@ export class SessionManager {
   private claudeCarriedOptions(session: SessionInfo): StartOptions {
     const sdkProcess = session.process as SdkProcess;
     const { model, effort, fastMode, ultracode } = sdkProcess.settings;
-    const sessionTools = this.messenger?.toolsFor(session.id);
+    const sessionTools = withAsyncQuestion(this.messenger?.toolsFor(session.id));
     return {
-      ...(sessionTools ? { sessionTools } : {}),
+      sessionTools,
       ...sdkProcess.startLimits,
       permissionMode: sdkProcess.permissionMode,
       ...(session.sandboxEnabled != null
@@ -3484,7 +3535,7 @@ export class SessionManager {
     if (!session) return false;
     session.name = name ?? undefined;
     session.nameIsClaudeTitle = false;
-    session.autoRenameAttempted = true;
+    session.autoRename = false;
     // A session whose name was cleared goes back to Claude's own title.
     if (!session.name) this.scheduleClaudeTitleLookup(session, [0]);
     return true;
@@ -3501,6 +3552,7 @@ export class SessionManager {
     // Remove first so synchronous status/exit events from stop() cannot try to
     // evict the same session recursively.
     this.sessions.delete(id);
+    this.workers.gone(id);
     this.messenger?.onSessionGone(sessionPeer(session));
     this.revokeSessionToolToken(id);
     clearTimeout(session.usageLimitTimer);
@@ -3516,6 +3568,7 @@ export class SessionManager {
     const now = Date.now();
     const idleSessions = Array.from(this.sessions.values())
       .filter((session) => session.status === "idle" &&
+        !this.workers.waiting(session.id) &&
         !session.queuedInput &&
         // Background agents/shells keep running after the turn goes idle;
         // destroying the session would kill them mid-flight.
@@ -3555,6 +3608,7 @@ export class SessionManager {
   destroyAll(): void {
     clearInterval(this.idleEvictionTimer);
     this.sessionToolRelay?.close();
+    this.workerRelay?.close();
     for (const [id] of this.sessions) {
       this.destroy(id);
     }

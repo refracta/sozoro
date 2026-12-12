@@ -1133,12 +1133,12 @@ void main() {
       await tester.scrollUntilVisible(toggle, 180);
       await tester.pumpAndSettle();
 
-      expect(settingsCubit.state.showExtendedCodexEfforts, isFalse);
+      expect(settingsCubit.state.showExtendedCodexEfforts, isTrue);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
 
-      expect(settingsCubit.state.showExtendedCodexEfforts, isTrue);
-      expect(prefs.getBool('settings_show_extended_codex_efforts'), isTrue);
+      expect(settingsCubit.state.showExtendedCodexEfforts, isFalse);
+      expect(prefs.getBool('settings_show_extended_codex_efforts'), isFalse);
 
       await settingsCubit.close();
       await machineManagerCubit.close();
@@ -2481,6 +2481,7 @@ void main() {
         'app_icon',
         'frosted_glass',
         'text_density',
+        'bot_display',
         'multi_pane_breakpoint',
         'code_font',
         'indent_size',
@@ -2499,6 +2500,7 @@ void main() {
         'antigravity_permissions',
         'auto_rename_codex',
         'extended_codex_efforts',
+        'codex_persistent',
         'show_hidden_directories',
         'show_bridge_name',
         'prioritize_pinned_running_sessions',
@@ -2539,6 +2541,7 @@ void main() {
 
       expect(ids('dark'), contains('theme'));
       expect(ids('ダーク'), contains('theme'));
+      expect(ids('ボット'), contains('bot_display'));
       expect(ids('git landscape'), ['git_diff_auto_landscape']);
       expect(ids('   '), isEmpty);
       // Hidden rows are not searchable.

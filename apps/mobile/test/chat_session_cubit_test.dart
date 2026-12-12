@@ -41,6 +41,11 @@ class MockBridgeService extends BridgeService {
   @override
   bool get supportsInputDelivery => inputDelivery;
 
+  bool interruptTarget = false;
+
+  @override
+  bool get supportsInterruptTarget => interruptTarget;
+
   void emitMessage(ServerMessage msg, {String? sessionId}) {
     _taggedController.add((msg, sessionId));
     _messageController.add(msg);
@@ -144,9 +149,16 @@ class MockBridgeService extends BridgeService {
   }
 
   @override
-  void interrupt(String sessionId, {bool retract = false}) {
+  void interrupt(
+    String sessionId, {
+    bool retract = false,
+    InterruptTarget? target,
+  }) {
     interruptCalls.add((sessionId: sessionId, retract: retract));
+    interruptTargets.add(target);
   }
+
+  final interruptTargets = <InterruptTarget?>[];
 
   @override
   void stopSession(String sessionId) {
@@ -820,6 +832,28 @@ void main() {
       ]);
     });
 
+    test('interrupt passes its target to the bridge', () {
+      final cubit = createCubit('s1');
+      addTearDown(cubit.close);
+
+      cubit.interrupt(target: InterruptTarget.backgroundTasks);
+      cubit.interrupt(target: InterruptTarget.turn);
+
+      expect(mockBridge.interruptTargets, [
+        InterruptTarget.backgroundTasks,
+        InterruptTarget.turn,
+      ]);
+    });
+
+    test('background tasks stop mid-turn only on Bridges that support it', () {
+      final cubit = createCubit('s1', provider: Provider.claude);
+      addTearDown(cubit.close);
+
+      expect(cubit.supportsBackgroundTaskStopMidTurn, isFalse);
+      mockBridge.interruptTarget = true;
+      expect(cubit.supportsBackgroundTaskStopMidTurn, isTrue);
+    });
+
     test(
       'input_retracted is surfaced for the composer, not the chat',
       () async {
@@ -1179,6 +1213,42 @@ void main() {
       expect(cubit.state.approval, isA<ApprovalAskUser>());
       expect((cubit.state.approval as ApprovalAskUser).toolUseId, 'ask-second');
     });
+
+    test(
+      'an approval takes priority then restores the optional card',
+      () async {
+        final cubit = createCubit('s1', provider: Provider.codex);
+        addTearDown(cubit.close);
+        await Future.microtask(() {});
+        mockBridge.emitMessage(
+          const PermissionRequestMessage(
+            toolUseId: 'optional',
+            toolName: 'AskUserQuestion',
+            input: {
+              'isBlocking': false,
+              'questions': [
+                {'question': 'Choose?'},
+              ],
+            },
+          ),
+        );
+        mockBridge.emitMessage(
+          const PermissionRequestMessage(
+            toolUseId: 'required',
+            toolName: 'Bash',
+            input: {'command': 'git status'},
+          ),
+        );
+        await pumpEventQueue();
+        expect(
+          (cubit.state.approval as ApprovalPermission).toolUseId,
+          'required',
+        );
+        expect(cubit.state.inlineQuestionId, isNull);
+        cubit.reject('required');
+        expect(cubit.state.inlineQuestionId, 'optional');
+      },
+    );
 
     test('queues approvals and questions in one arrival order', () async {
       final cubit = createCubit('s1', provider: Provider.codex);

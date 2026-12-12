@@ -404,9 +404,11 @@ Map<String, dynamic> sessionStartDefaultsToJson(NewSessionParams params) {
     // session-specific and intentionally NOT persisted.
     'model': params.model,
     'sandboxMode': params.sandboxMode?.value,
-    'modelReasoningEffort': params.modelReasoningEffort?.value,
+    // Long-running work must not become a default for unrelated sessions.
+    if (params.modelReasoningEffort != ReasoningEffort.persistent)
+      'modelReasoningEffort': params.modelReasoningEffort?.value,
     'serviceTier': params.codexSpeed.value,
-    'networkAccessEnabled': params.networkAccessEnabled,
+    'workspaceNetworkAccess': params.networkAccessEnabled,
     'webSearchMode': params.webSearchMode?.value,
     'claudeModel': params.claudeModel,
     'claudeEffort': params.claudeEffort?.value,
@@ -464,7 +466,8 @@ NewSessionParams? sessionStartDefaultsFromJson(Map<String, dynamic> json) {
       json['modelReasoningEffort'] as String?,
     ),
     codexSpeed: codexSpeedFromRaw(json['serviceTier'] as String?),
-    networkAccessEnabled: json['networkAccessEnabled'] as bool?,
+    // Older defaults stored true even when the switch was never touched.
+    networkAccessEnabled: json['workspaceNetworkAccess'] as bool?,
     webSearchMode: webSearchModeFromRaw(json['webSearchMode'] as String?),
     claudeModel: json['claudeModel'] as String?,
     claudeEffort: claudeEffortFromRaw(json['claudeEffort'] as String?),

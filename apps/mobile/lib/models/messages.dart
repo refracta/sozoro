@@ -18,7 +18,12 @@ bool isCodexAutoReviewApprovalsReviewer(String? value) {
 sealed class AssistantContent {
   factory AssistantContent.fromJson(Map<String, dynamic> json) {
     return switch (json['type'] as String) {
-      'text' => TextContent(text: json['text'] as String),
+      'text' => TextContent(
+        text: json['text'] as String,
+        asyncInput: json['asyncInput'] is Map<String, dynamic>
+            ? json['asyncInput'] as Map<String, dynamic>
+            : null,
+      ),
       'tool_use' => ToolUseContent(
         id: json['id'] as String,
         name: json['name'] as String,
@@ -34,7 +39,8 @@ sealed class AssistantContent {
 
 class TextContent implements AssistantContent {
   final String text;
-  const TextContent({required this.text});
+  final Map<String, dynamic>? asyncInput;
+  const TextContent({required this.text, this.asyncInput});
 }
 
 class ToolUseContent implements AssistantContent {
@@ -637,7 +643,10 @@ String? sanitizeCodexModelName(String? model) {
 }
 
 bool codexSupportsReasoningEffort(String? model, ReasoningEffort effort) =>
-    sanitizeCodexModelName(model) != 'gpt-6-astra' ||
+    !const {
+      'gpt-6-astra',
+      'gpt-6.3-astra',
+    }.contains(sanitizeCodexModelName(model)) ||
     (effort != ReasoningEffort.none && effort != ReasoningEffort.minimal);
 
 bool codexSupportsNoneReasoningEffort(String? model) =>
@@ -936,7 +945,18 @@ final class ReasoningEffort {
   static const max = ReasoningEffort._('max', 'Max');
   static const ultra = ReasoningEffort._('ultra', 'Ultra');
 
-  static const values = [none, minimal, low, medium, high, xhigh, max, ultra];
+  static const persistent = ReasoningEffort._('persistent', 'Persistent');
+  static const values = [
+    none,
+    minimal,
+    low,
+    medium,
+    high,
+    xhigh,
+    max,
+    ultra,
+    persistent,
+  ];
 
   final String value;
   final String label;
@@ -1575,6 +1595,11 @@ sealed class ServerMessage {
         codexModels:
             (json['codexModels'] as List?)?.map((e) => e as String).toList() ??
             const [],
+        codexFallbackEffortModels:
+            (json['codexFallbackEffortModels'] as List?)
+                ?.whereType<String>()
+                .toSet() ??
+            const {},
         codexModelReasoningEfforts:
             (json['codexModelReasoningEfforts'] as Map?)?.map(
               (key, value) => MapEntry(
@@ -1752,6 +1777,17 @@ sealed class ServerMessage {
       ),
       'project_history' => ProjectHistoryMessage(
         projects: (json['projects'] as List).cast<String>(),
+      ),
+      'bot_response' => BotResponseMessage(
+        requestId: json['requestId'] as String,
+        botId: json['botId'] as String?,
+        result: json['result'] as Map<String, dynamic>?,
+        error: json['error'] as String?,
+      ),
+      'bot_update' => BotUpdateMessage(
+        botId: json['botId'] as String,
+        callId: json['callId'] as String?,
+        reason: json['reason'] as String?,
       ),
       'projects' => ProjectsMessage.fromJson(json),
       'directory_listing' => DirectoryListingMessage(
@@ -3802,6 +3838,7 @@ class SessionListMessage implements ServerMessage {
   final Map<String, List<String>> claudeModelEfforts;
   final List<String> codexModels;
   final Map<String, List<String>> codexModelReasoningEfforts;
+  final Set<String> codexFallbackEffortModels;
   final Map<String, List<String>> codexModelServiceTiers;
   final Map<String, List<CodexSpeed>> codexModelServiceTierMetadata;
   final List<String> codexProfiles;
@@ -3820,6 +3857,7 @@ class SessionListMessage implements ServerMessage {
     this.claudeModelEfforts = const {},
     this.codexModels = const [],
     this.codexModelReasoningEfforts = const {},
+    this.codexFallbackEffortModels = const {},
     this.codexModelServiceTiers = const {},
     this.codexModelServiceTierMetadata = const {},
     this.codexProfiles = const [],
@@ -4299,6 +4337,26 @@ class WorkspaceProject {
         createdAt: json['createdAt'] as String? ?? '',
         updatedAt: json['updatedAt'] as String? ?? '',
       );
+}
+
+class BotResponseMessage implements ServerMessage {
+  const BotResponseMessage({
+    required this.requestId,
+    this.botId,
+    this.result,
+    this.error,
+  });
+  final String requestId;
+  final String? botId;
+  final Map<String, dynamic>? result;
+  final String? error;
+}
+
+class BotUpdateMessage implements ServerMessage {
+  const BotUpdateMessage({required this.botId, this.callId, this.reason});
+  final String botId;
+  final String? callId;
+  final String? reason;
 }
 
 class ProjectsMessage implements ServerMessage {
@@ -6179,6 +6237,7 @@ class RecentSessionSearchMatch {
 
 class RecentSession {
   final String sessionId;
+  final BotOrigin? botOrigin;
   final String? provider;
   final String? rawPermissionMode;
 
@@ -6216,6 +6275,7 @@ class RecentSession {
 
   const RecentSession({
     required this.sessionId,
+    this.botOrigin,
     this.provider,
     this.rawPermissionMode,
     this.name,
@@ -6320,6 +6380,7 @@ class RecentSession {
         _ => null,
       },
       searchMatch: RecentSessionSearchMatch.tryParse(json['searchMatch']),
+      botOrigin: BotOrigin.tryParse(json['botOrigin']),
     );
   }
 
@@ -6354,6 +6415,7 @@ class RecentSession {
       provider: provider,
       rawPermissionMode: rawPermissionMode,
       name: clearName ? null : (name ?? this.name),
+      botOrigin: botOrigin,
       agentNickname: agentNickname,
       agentRole: agentRole,
       summary: summary,
@@ -6389,6 +6451,7 @@ class RecentSession {
   }) {
     return RecentSession(
       sessionId: sessionId,
+      botOrigin: botOrigin,
       provider: provider,
       rawPermissionMode: rawPermissionMode,
       name: name,
@@ -6484,8 +6547,32 @@ class SessionInbox {
   }
 }
 
+class BotOrigin {
+  const BotOrigin({
+    required this.botId,
+    required this.operationId,
+    this.name,
+    this.deleted = false,
+  });
+  final String botId;
+  final String operationId;
+  final String? name;
+  final bool deleted;
+
+  static BotOrigin? tryParse(Object? value) =>
+      value is Map<String, dynamic> ? BotOrigin.fromJson(value) : null;
+
+  factory BotOrigin.fromJson(Map<String, dynamic> json) => BotOrigin(
+    botId: json['botId'] as String,
+    operationId: json['operationId'] as String,
+    name: json['name'] as String?,
+    deleted: json['deleted'] == true,
+  );
+}
+
 class SessionInfo {
   final String id;
+  final BotOrigin? botOrigin;
   final String? provider;
   final String projectPath;
   final String? claudeSessionId;
@@ -6585,6 +6672,7 @@ class SessionInfo {
     this.backgroundTaskCount = 0,
     this.backgroundAgentCount = 0,
     this.terminalCount = 0,
+    this.botOrigin,
     this.workspace,
   });
 
@@ -6699,6 +6787,7 @@ class SessionInfo {
       backgroundTaskCount: backgroundTaskCount ?? this.backgroundTaskCount,
       backgroundAgentCount: backgroundAgentCount ?? this.backgroundAgentCount,
       terminalCount: terminalCount ?? this.terminalCount,
+      botOrigin: botOrigin,
       workspace: workspace,
     );
   }
@@ -6778,6 +6867,7 @@ class SessionInfo {
       backgroundTaskCount: json['backgroundTaskCount'] as int? ?? 0,
       backgroundAgentCount: json['backgroundAgentCount'] as int? ?? 0,
       terminalCount: json['terminalCount'] as int? ?? 0,
+      botOrigin: BotOrigin.tryParse(json['botOrigin']),
       workspace: switch (json['workspace']) {
         final Map workspace => SessionWorkspaceInfo.fromJson(
           Map<String, dynamic>.from(workspace),
@@ -6789,6 +6879,19 @@ class SessionInfo {
 }
 
 // ---- Client messages ----
+
+/// What a Stop is aimed at. Old Bridges ignore it and decide from the turn
+/// state.
+enum InterruptTarget {
+  /// The running turn only; Claude background tasks keep running.
+  turn('turn'),
+
+  /// Claude background tasks only; a running turn continues.
+  backgroundTasks('background_tasks');
+
+  const InterruptTarget(this.wireValue);
+  final String wireValue;
+}
 
 class ClientMessage {
   final Map<String, dynamic> _json;
@@ -6820,6 +6923,8 @@ class ClientMessage {
     int protocolVersion = appProtocolMaxVersion,
     int minimumProtocolVersion = appProtocolMinVersion,
     List<String> supportedServerMessages = const [
+      'bot_response',
+      'bot_update',
       'agent_activity',
       'background_tasks',
       'context_compaction',
@@ -6927,6 +7032,7 @@ class ClientMessage {
       'modelReasoningEffort': ?modelReasoningEffort,
       'serviceTier': ?serviceTier,
       'networkAccessEnabled': ?networkAccessEnabled,
+      if (networkAccessEnabled == true) 'workspaceNetworkOptIn': true,
       'webSearchMode': ?webSearchMode,
       if (additionalWritableRoots != null && additionalWritableRoots.isNotEmpty)
         'additionalWritableRoots': additionalWritableRoots,
@@ -7480,6 +7586,7 @@ class ClientMessage {
       'modelReasoningEffort': ?modelReasoningEffort,
       'serviceTier': ?serviceTier,
       'networkAccessEnabled': ?networkAccessEnabled,
+      if (networkAccessEnabled == true) 'workspaceNetworkOptIn': true,
       'webSearchMode': ?webSearchMode,
       'resumeRequestId': ?resumeRequestId,
       if (additionalWritableRoots != null && additionalWritableRoots.isNotEmpty)
@@ -7676,12 +7783,16 @@ class ClientMessage {
 
   /// [retract] asks the Bridge to also remove the prompt when the agent has
   /// shown no output for it yet. Older Bridges ignore it.
-  factory ClientMessage.interrupt({String? sessionId, bool retract = false}) =>
-      ClientMessage._(<String, dynamic>{
-        'type': 'interrupt',
-        'sessionId': ?sessionId,
-        if (retract) 'retract': true,
-      });
+  factory ClientMessage.interrupt({
+    String? sessionId,
+    bool retract = false,
+    InterruptTarget? target,
+  }) => ClientMessage._(<String, dynamic>{
+    'type': 'interrupt',
+    'sessionId': ?sessionId,
+    if (retract) 'retract': true,
+    if (target != null) 'target': target.wireValue,
+  });
 
   factory ClientMessage.listProjectHistory() =>
       ClientMessage._({'type': 'list_project_history'});
@@ -7691,6 +7802,15 @@ class ClientMessage {
         'type': 'remove_project_history',
         'projectPath': projectPath,
       });
+
+  factory ClientMessage.botRequest(
+    String requestId,
+    Map<String, dynamic> command,
+  ) => ClientMessage._({
+    'type': 'bot_request',
+    'requestId': requestId,
+    'command': command,
+  });
 
   factory ClientMessage.listProjects({String? requestId}) =>
       ClientMessage._({'type': 'list_projects', 'requestId': ?requestId});

@@ -1429,7 +1429,10 @@ class ChatInputWithOverlays extends HookWidget {
           attachedImages.value.isEmpty &&
           attachedMediaFiles.value.isEmpty &&
           attachedDiffSelection.value == null;
-      context.read<ChatSessionCubit>().interrupt(retract: composerEmpty);
+      context.read<ChatSessionCubit>().interrupt(
+        retract: composerEmpty,
+        target: InterruptTarget.turn,
+      );
     }
 
     void showPromptHistory() {

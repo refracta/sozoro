@@ -4,6 +4,76 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.223.0] - 2026-12-13
+
+### Added
+
+- Choose a bot's model and reasoning level from the options available for Codex or Antigravity. Both start at Default. With Bridge 1.143.0, you can change them without interrupting a reply or call.
+- Give a bot its first task to establish its role. Review what it remembers about your preferences and assigned projects, and remove individual memories from the bot editor.
+- Preview Codex Pets before choosing an icon. Search for projects and folders, or create and edit multi-folder projects while setting up a bot.
+
+### Changed
+
+- Create your first bot directly from the Stories row. Chat and request cards make it easier to follow delegated work, send a follow-up and read the worker's original reply.
+- Bridge 1.143.0 enables bots by default. They stay hidden on each device until you choose Stories or Bottom tabs in Settings → Appearance → Bot display.
+
+### Fixed
+
+- Keep bot editors in a centered dialog on wide screens and keep the live status indicator clear of the edit button.
+- Keep the provider selector compact when the keyboard is open on small screens.
+
+## [1.222.0] - 2026-12-12
+
+### Added
+
+- Ask bots about project progress, delegate work to Codex or Antigravity sessions, and set up watches for changes. Enable bots on Bridge 1.142.0, then choose Stories or Bottom tabs under Settings → Appearance → Bot display. Bots are hidden by default.
+- Send a follow-up to a running worker while you wait for its reply. Read the bot's summary in chat, open the full reply on the request card, or tap the small bot icon beside a worker's project to return to the request.
+- Try voice calls with Codex bots on a Bridge with experimental calls enabled and a supported Codex account.
+- Answer optional questions from Claude and Antigravity in chat while the agent continues working.
+
+### Changed
+
+- Show extended reasoning levels and the Persistent mode control by default on supported Codex models. Saved preferences still apply. Starting a Persistent task can use substantially more tokens.
+- Keep optional Codex questions in the conversation and give required questions and approvals priority.
+
+### Fixed
+
+- Avoid duplicate Codex questions after restoring a conversation.
+- Refresh plan usage every five minutes while the app is connected in the foreground.
+
+## [1.221.0] - 2026-12-12
+
+### Added
+
+- With Bridge 1.141.0, stop a Claude turn while background agents keep working, or stop background tasks while the current turn continues.
+- Clear the read-only folder list in local Bridge settings to disable the default directories.
+
+### Fixed
+
+- Show the plan Claude presented at each approval request, even after later revisions.
+- Align Claude's Always Allow option with the permission rules suggested by the SDK.
+
+## [1.220.1] - 2026-12-12
+
+### Fixed
+
+- Update markdown_kit to 1.0.3 to prevent parsing errors in messages with trailing backslashes, unfinished links, or alert markers followed by table delimiters.
+
+## [1.220.0] - 2026-12-12
+
+### Added
+
+- Enable Persistent mode in Agent settings to show an infinity button on supported Codex models. Tap it to start long-running work, then drag left to return to Ultra or a lower effort. Persistent can use substantially more tokens and is off by default.
+- Choose Newest first or Pinned first in recent sessions and temporarily show only pinned sessions.
+
+### Changed
+
+- Workspace network access starts off for new Codex sessions. If you enabled it in a previous version, select it again after updating the app and Bridge.
+
+### Fixed
+
+- Removed unsupported None and Minimal effort options for GPT-6.3 Astra.
+
 ## [1.219.0] - 2026-12-12
 
 ### Added

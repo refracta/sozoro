@@ -290,6 +290,12 @@ export async function handleResumeSession(
     server.broadcastSessionList();
     return;
   }
+  // An unindexed thread (e.g. a compressed rollout) has no permission
+  // metadata. Let thread/resume restore the saved pair atomically.
+  const inheritPermissions = provider === "codex" &&
+    !msg.codexPermissionsMode && !msg.profile && !msg.approvalPolicy &&
+    !msg.executionMode && !msg.permissionMode && !msg.sandboxMode &&
+    !msg.approvalsReviewer && msg.networkAccessEnabled == null;
   const normalizedCodexPermissionsMode =
     provider === "codex"
       ? normalizeCodexPermissionsMode(msg.codexPermissionsMode)
@@ -457,7 +463,7 @@ export async function handleResumeSession(
           accountServer: msg.accountServer,
           threadId: sessionRefId,
           profile: effectiveProfile,
-          approvalPolicy: codexPermissionSettings
+          approvalPolicy: inheritPermissions ? undefined : codexPermissionSettings
             ? codexPermissionSettings.approvalPolicy
             : (codexApprovalPolicy ??
               normalizeCodexApprovalPolicy(
@@ -468,7 +474,7 @@ export async function handleResumeSession(
             msg.approvalsReviewer,
           codexPermissionsMode:
             codexPermissionSettings?.codexPermissionsMode,
-          sandboxMode: codexPermissionSettings
+          sandboxMode: inheritPermissions ? undefined : codexPermissionSettings
             ? codexPermissionSettings.sandboxMode
             : sandboxModeToInternal(msg.sandboxMode),
           model: msg.model,
@@ -539,8 +545,8 @@ export async function handleResumeSession(
           createdSession?.codexSettings?.approvalsReviewer,
         codexPermissionsMode:
           createdSession?.codexSettings?.codexPermissionsMode,
-        permissionMode: legacyPermissionMode,
-        executionMode,
+        permissionMode: inheritPermissions ? undefined : legacyPermissionMode,
+        executionMode: inheritPermissions ? undefined : executionMode,
         planMode,
         resumeRequestId: msg.resumeRequestId,
         ...(cached

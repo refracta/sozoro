@@ -164,6 +164,8 @@ vi.mock("./session.js", () => ({
     }
 
     setAssistantImageResolver(): void {}
+    setSessionDeliveryBlocked(): void {}
+    workers = { revoke() {} };
     setAntigravityCompactionHandler(): void {}
     setAntigravityPermissionGrantsHandler(): void {}
     setAntigravityPermissionHistoryHandlers(): void {}
@@ -652,6 +654,70 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
     httpServer.close();
+  });
+
+  it.each(["0", "false"])("keeps bots disabled with BRIDGE_BOTS=%s", value => {
+    const dir = mkdtempSync(join(tmpdir(), "sozoro-bots-ws-"));
+    vi.stubEnv("SOZORO_BOTS_DIR", dir);
+    vi.stubEnv("BRIDGE_BOTS", value);
+    const bridge = new BridgeWebSocketServer({ server: httpServer });
+    try {
+      expect(bridge.bots.capabilities).toEqual([]);
+    } finally {
+      bridge.close();
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+
+  it("enables bots by default, limits invalidations to compatible clients and disables live", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sozoro-bots-ws-"));
+    vi.stubEnv("SOZORO_BOTS_DIR", dir);
+    vi.stubEnv("BRIDGE_BOTS", undefined);
+    vi.stubEnv("BRIDGE_BOT_CALLS", undefined);
+    const bridge = new BridgeWebSocketServer({ server: httpServer });
+    vi.spyOn(bridge as any, "refreshConnectionMetadata").mockImplementation(() => {});
+    httpServer.listen(0, "127.0.0.1");
+    await once(httpServer, "listening");
+    const port = (httpServer.address() as { port: number }).port;
+    const sockets: WebSocket[] = [];
+    async function connect(supportedServerMessages: string[]) {
+      const socket = new WebSocket("ws://127.0.0.1:" + port);
+      sockets.push(socket);
+      const messages: any[] = [];
+      socket.on("message", data => messages.push(JSON.parse(data.toString())));
+      await once(socket, "open");
+      const send = (data: unknown) => socket.send(JSON.stringify(data));
+      send({ type: "client_capabilities", protocolVersion: 1, minimumProtocolVersion: 1, supportedServerMessages });
+      return { send, messages };
+    }
+    try {
+      const legacy = await connect(["projects"]);
+      const app = await connect(["bot_response", "bot_update"]);
+      const command = { op: "create", config: { provider: "codex", projectIds: [], name: "Assistant" } };
+      legacy.send({ type: "bot_request", command, requestId: "old" });
+      app.send({ type: "bot_request", command, requestId: "new" });
+      await vi.waitFor(() => expect(app.messages.some(m => m.requestId === "new")).toBe(true));
+      const botId = app.messages.find(m => m.requestId === "new").result.bot.id;
+      expect(legacy.messages.some(m => m.errorCode === "unsupported_message")).toBe(true);
+      expect(legacy.messages.some(m => m.type.startsWith("bot_"))).toBe(false);
+      expect(app.messages.some(m => m.type === "bot_update" && m.botId === botId)).toBe(true);
+      expect(bridge.bots.capabilities).toEqual(["bots_v1", "bot_watches_v1", "bot_effort_v1"]);
+      app.send({ type: "bot_request", requestId: "invalid", command: { op: "chat", botId, text: "" } });
+      await vi.waitFor(() => expect(app.messages).toContainEqual({
+        type: "bot_response", requestId: "invalid", botId, error: "invalid_arguments",
+      }));
+      bridge.bots.setEnabled(false);
+      expect(bridge.bots.capabilities).toEqual([]);
+      app.send({ type: "bot_request", requestId: "off", command: { op: "get", botId } });
+      await vi.waitFor(() => expect(app.messages).toContainEqual({
+        type: "bot_response", requestId: "off", botId, error: "disabled",
+      }));
+    } finally {
+      for (const socket of sockets) socket.terminate();
+      for (const socket of (bridge as any).wss.clients) socket.terminate();
+      bridge.close();
+      rmSync(dir, { force: true, recursive: true });
+    }
   });
 
   it("restores recovery over a real reconnect and cancels it through the protocol", async () => {
@@ -3234,6 +3300,7 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
       "gpt-5.3-codex-spark",
     ]);
     expect(sessionList.codexModels).not.toContain("gpt-5.2-codex");
+    expect(sessionList.codexFallbackEffortModels).toEqual(sessionList.codexModels);
     expect(sessionList.codexModelReasoningEfforts["gpt-5.6-sol"]).toEqual([
       "low",
       "medium",
@@ -3273,6 +3340,7 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
           model: "gpt-dynamic-fast",
           supportedReasoningEfforts: ["low"],
         },
+        { model: "gpt-without-levels", supportedReasoningEfforts: [] },
       ]),
       stop: vi.fn(),
     };
@@ -3291,8 +3359,11 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
     expect(sessionList.codexModels).toEqual([
       "gpt-dynamic-default",
       "gpt-dynamic-fast",
+      "gpt-without-levels",
     ]);
+    expect(sessionList.codexFallbackEffortModels).toEqual(["gpt-without-levels"]);
     expect(sessionList.codexModelReasoningEfforts).toEqual({
+      "gpt-without-levels": expect.arrayContaining(["low", "high"]),
       "gpt-dynamic-default": ["low", "medium", "high"],
       "gpt-dynamic-fast": ["low"],
     });
@@ -8939,6 +9010,8 @@ describe("BridgeWebSocketServer resume/get_history flow", () => {
       projectPath: "/tmp/project-codex",
       resumeRequestId: "link-request-codex",
     });
+    expect(createSpy.mock.calls[0]?.[5].approvalPolicy).toBeUndefined();
+    expect(createSpy.mock.calls[0]?.[5].sandboxMode).toBeUndefined();
     expect(createSpy.mock.calls[0]?.[6]).toEqual({
       deferProcessMessages: true,
     });

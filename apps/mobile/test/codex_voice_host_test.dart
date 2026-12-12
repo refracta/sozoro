@@ -4,6 +4,7 @@ import 'package:ccpocket/features/codex_session/widgets/codex_voice_button.dart'
 import 'package:ccpocket/l10n/app_localizations.dart';
 import 'package:ccpocket/l10n/app_localizations_delegates.dart';
 import 'package:ccpocket/services/bridge_service.dart';
+import 'package:ccpocket/services/voice_call_slot.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,9 +52,17 @@ void main() {
         ),
       );
       final routeBarriers = find.byType(ModalBarrier).evaluate().length;
-      await tester.tap(find.byKey(const ValueKey('codex_voice_call')));
+      final bot = Object();
+      expect(VoiceCallSlot.acquire(bot), isTrue);
+      await tester.pump();
+      final callButton = find.byKey(const ValueKey('codex_voice_call'));
+      expect(tester.widget<IconButton>(callButton).onPressed, isNull);
+      VoiceCallSlot.release(bot);
+      await tester.pump();
+      await tester.tap(callButton);
       await tester.pump();
       expect(find.byKey(const ValueKey('codex_voice_end')), findsOneWidget);
+      expect(VoiceCallSlot.acquire(bot), isFalse);
       expect(find.byType(ModalBarrier), findsNWidgets(routeBarriers));
       await tester.tap(find.text('Other chat'));
       await tester.pumpAndSettle();
@@ -68,6 +77,7 @@ void main() {
       await tester.pump();
       expect(find.text('kept draft'), findsOneWidget);
       expect(find.byKey(const ValueKey('codex_voice_end')), findsNothing);
+      expect(VoiceCallSlot.owner.value, isNull);
       mic.completeError(PlatformException(code: 'cancelled'));
       await tester.pump();
     },

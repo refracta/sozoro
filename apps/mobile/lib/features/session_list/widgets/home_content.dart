@@ -6,6 +6,7 @@ import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../constants/app_constants.dart';
+import '../../bots/bot_list.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../models/messages.dart';
 import '../../../models/offline_pending_action.dart';
@@ -98,6 +99,7 @@ List<_ProjectSessionGroup> _groupSessionsByProject({
 
 class HomeContent extends StatefulWidget {
   final BridgeConnectionState connectionState;
+  final bool embedded;
 
   /// False when the header above already says that the app is reconnecting.
   final bool showReconnectBanner;
@@ -112,6 +114,7 @@ class HomeContent extends StatefulWidget {
   final Set<String> loadingProjectPaths;
   final Set<String> exhaustedProjectPaths;
   final Map<String, int> projectSessionDisplayLimits;
+  final bool prioritizePinnedRecentSessions;
   final Set<String> pinnedSessionKeys;
   final Set<String> pinnedProjectPaths;
 
@@ -200,6 +203,7 @@ class HomeContent extends StatefulWidget {
 
   const HomeContent({
     super.key,
+    this.embedded = false,
     required this.connectionState,
     this.showReconnectBanner = true,
     this.bridgeVersion,
@@ -213,6 +217,7 @@ class HomeContent extends StatefulWidget {
     this.loadingProjectPaths = const {},
     this.exhaustedProjectPaths = const {},
     this.projectSessionDisplayLimits = const {},
+    this.prioritizePinnedRecentSessions = true,
     this.pinnedSessionKeys = const {},
     this.pinnedProjectPaths = const {},
     this.prioritizePinnedRunningSessions = false,
@@ -676,14 +681,20 @@ class HomeContentState extends State<HomeContent> {
         pendingPermission: session.pendingPermission,
       ).animate,
     );
-    final runningSessionsHeader = RunningSessionsHeader(
-      label: l.running,
-      emptyLabel: l.noActiveSessions,
-      color: appColors.statusOnline,
-      usageSummary: usageSummary,
-      showEmptyMessage: !hasRunningSessions,
-      animate: hasActiveRunningSession,
-      recordWidth: true,
+    final runningSessionsHeader = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        BotStories(embedded: widget.embedded),
+        RunningSessionsHeader(
+          label: l.running,
+          emptyLabel: l.noActiveSessions,
+          color: appColors.statusOnline,
+          usageSummary: usageSummary,
+          showEmptyMessage: !hasRunningSessions,
+          animate: hasActiveRunningSession,
+          recordWidth: true,
+        ),
+      ],
     );
 
     // Compute derived state
@@ -725,12 +736,21 @@ class HomeContentState extends State<HomeContent> {
 
     // All filtering (project, provider, namedOnly, searchQuery, period,
     // pinned only) is applied server-side. Only deduplicate running sessions.
-    final filteredSessions = prioritizePinned(
-      widget.recentSessions.where((session) => !isDuplicate(session)),
-      isPinned: isRecentPinned,
-      isProjectPinned: (session) =>
-          widget.pinnedProjectPaths.contains(session.workspaceGroupKey),
+    final prioritize =
+        widget.prioritizePinnedRecentSessions || widget.filters.pinnedOnly;
+    final visible = widget.recentSessions.where(
+      (session) => !isDuplicate(session),
     );
+    int newestFirst(RecentSession a, RecentSession b) =>
+        _modifiedMillis(b).compareTo(_modifiedMillis(a));
+    final filteredSessions = prioritize
+        ? prioritizePinned(
+            visible,
+            isPinned: isRecentPinned,
+            isProjectPinned: (session) =>
+                widget.pinnedProjectPaths.contains(session.workspaceGroupKey),
+          )
+        : (visible.toList()..sort(newestFirst));
     final assignedSessionPaths = widget.recentSessions
         .where((session) => session.workspaceKind != 'unassigned')
         .map((session) => session.projectPath)
@@ -820,7 +840,8 @@ class HomeContentState extends State<HomeContent> {
         if (selectedProjectKeys.isEmpty)
           ...filteredSessions.map((session) => session.workspaceGroupKey),
       }.where((path) => path.isNotEmpty),
-      isPinned: projectPathsWithPinnedSessions.contains,
+      isPinned: (path) =>
+          prioritize && projectPathsWithPinnedSessions.contains(path),
       isProjectPinned: widget.pinnedProjectPaths.contains,
     );
     final groupedRecentSessions =
@@ -849,10 +870,13 @@ class HomeContentState extends State<HomeContent> {
       isPinned: (entry) => widget.pinnedProjectPaths.contains(entry.key),
     ).map((entry) => (key: entry.key, name: entry.value)).toList();
     // List mode: pinned sessions first, then everything else by date.
-    final pinnedListSessions = filteredSessions.where(isRecentPinned).toList();
-    final unpinnedListSessions =
-        filteredSessions.where((s) => !isRecentPinned(s)).toList()
-          ..sort((a, b) => _modifiedMillis(b).compareTo(_modifiedMillis(a)));
+    final pinnedListSessions = prioritize
+        ? filteredSessions.where(isRecentPinned)
+        : const <RecentSession>[];
+    final datedSessions = prioritize
+        ? (filteredSessions.where((s) => !isRecentPinned(s)).toList()
+            ..sort(newestFirst))
+        : filteredSessions;
     // Conditions only the search sheet edits (keyword, named only, …).
     final advancedCount =
         widget.filters.effectiveAdvancedOnlyCount(
@@ -947,9 +971,9 @@ class HomeContentState extends State<HomeContent> {
           );
         }
       }
-      for (final (index, session) in unpinnedListSessions.indexed) {
+      for (final (index, session) in datedSessions.indexed) {
         if (index == 0 ||
-            _localDay(session) != _localDay(unpinnedListSessions[index - 1])) {
+            _localDay(session) != _localDay(datedSessions[index - 1])) {
           flatRecentItems.add(
             _RecentListSubheaderItem(
               key: ValueKey('recent_date_header_${_localDay(session)}'),
@@ -961,7 +985,7 @@ class HomeContentState extends State<HomeContent> {
         flatRecentItems.add(
           _RecentListSessionItem(
             session: session,
-            isPinned: false,
+            isPinned: isRecentPinned(session),
             underDateHeader: true,
           ),
         );
@@ -978,7 +1002,13 @@ class HomeContentState extends State<HomeContent> {
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         SliverPadding(
-          padding: const EdgeInsets.all(12),
+          // The extended scaffold exposes the floating tabs as bottom padding.
+          padding: EdgeInsets.fromLTRB(
+            12,
+            12,
+            12,
+            12 + MediaQuery.paddingOf(context).bottom,
+          ),
           sliver: SliverMainAxisGroup(
             slivers: [
               SliverList.list(
@@ -1170,8 +1200,9 @@ class HomeContentState extends State<HomeContent> {
                       projects: projectOptions,
                       onOpenProjectPicker: () =>
                           _openProjectPicker(projectOptions),
-                      onTogglePinnedOnly: () =>
-                          _maybeCubit()?.togglePinnedOnly(),
+                      prioritizePinned: widget.prioritizePinnedRecentSessions,
+                      onPinModeSelected: (mode) =>
+                          _maybeCubit()?.selectPinMode(mode),
                       onDateFilterChanged: (filter) =>
                           _maybeCubit()?.setDateFilter(filter),
                       onPickCustomDateRange: _pickCustomDateRange,

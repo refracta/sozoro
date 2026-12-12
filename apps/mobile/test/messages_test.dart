@@ -681,6 +681,8 @@ void main() {
       expect(json['protocolVersion'], 1);
       expect(json['minimumProtocolVersion'], 1);
       expect(json['supportedServerMessages'], [
+        'bot_response',
+        'bot_update',
         'agent_activity',
         'background_tasks',
         'context_compaction',
@@ -821,6 +823,7 @@ void main() {
       expect(json['profile'], 'ccpocket');
       expect(json['modelReasoningEffort'], 'high');
       expect(json['networkAccessEnabled'], true);
+      expect(json['workspaceNetworkOptIn'], true);
       expect(json['webSearchMode'], 'live');
       expect(json['additionalWritableRoots'], ['/tmp/shared']);
       expect(json['autoRename'], true);
@@ -934,6 +937,7 @@ void main() {
           'claude-haiku-4-6': [],
         },
         'codexModels': ['gpt-5.5'],
+        'codexFallbackEffortModels': ['gpt-5.5'],
         'codexModelReasoningEfforts': {
           'gpt-5.5': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
         },
@@ -960,6 +964,7 @@ void main() {
       ]);
       expect(sessionList.claudeModelEfforts['claude-haiku-4-6'], isEmpty);
       expect(sessionList.codexModels, ['gpt-5.5']);
+      expect(sessionList.codexFallbackEffortModels, {'gpt-5.5'});
       expect(sessionList.codexModelReasoningEfforts['gpt-5.5'], [
         'low',
         'medium',

@@ -1,4 +1,5 @@
 import '../../widgets/shortcut_tooltip.dart';
+import '../bots/bot_calls.dart';
 import '../chat_session/widgets/lite_mode_controls.dart';
 import '../explore/explore_screen.dart';
 import '../file_browser/file_browser_reference.dart';
@@ -9,6 +10,7 @@ import 'widgets/codex_voice_button.dart';
 
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:auto_route/auto_route.dart';
@@ -745,7 +747,9 @@ class _CodexChatBody extends HookWidget {
             projectPath: cubit.state.projectPath,
             worktreePath: cubit.state.worktreePath,
             status: cubit.state.status,
-            approval: cubit.state.approval,
+            approval: cubit.state.inlineQuestionId == null
+                ? cubit.state.approval
+                : const ApprovalState.none(),
             inPlanMode: cubit.state.inPlanMode,
             queuedInput: cubit.state.queuedInput,
             goal: cubit.state.goal,
@@ -1098,6 +1102,7 @@ class _CodexChatBody extends HookWidget {
                   ),
                   actions: [
                     CodexVoiceButton(sessionId: sessionId),
+                    SessionCallButton(sessionId: sessionId),
                     if (effectiveProjectPath != null)
                       ShortcutTooltip(
                         message: 'Explore',
@@ -1538,6 +1543,11 @@ class _CodexChatBody extends HookWidget {
                                         (cubit) => cubit
                                             .state
                                             .showExtendedCodexEfforts,
+                                      ),
+                                  showCodexPersistent: context
+                                      .select<SettingsCubit, bool>(
+                                        (cubit) =>
+                                            cubit.state.showCodexPersistent,
                                       ),
                                   onBeforeRestart: () async {
                                     draftService.saveDraft(

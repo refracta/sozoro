@@ -420,6 +420,19 @@ void main() {
       expect(claudeJson['autoRename'], isFalse);
     });
 
+    test('does not reuse Persistent for unrelated new sessions', () {
+      final params = NewSessionParams(
+        projectPath: '/tmp/project',
+        provider: Provider.codex,
+        model: 'gpt-6.3-astra',
+        modelReasoningEffort: ReasoningEffort.persistent,
+      );
+      expect(
+        sessionStartDefaultsToJson(params),
+        isNot(contains('modelReasoningEffort')),
+      );
+    });
+
     test('serializes and restores codex defaults', () {
       final params = NewSessionParams(
         projectPath: '/tmp/project-a',
@@ -451,6 +464,14 @@ void main() {
       expect(restored.codexAutoReviewEnabled, isFalse);
       expect(restored.codexSpeed, CodexSpeed.fast);
       expect(restored.webSearchMode, WebSearchMode.live);
+      expect(restored.networkAccessEnabled, isTrue);
+      final legacy = Map<String, dynamic>.from(json)
+        ..remove('workspaceNetworkAccess')
+        ..['networkAccessEnabled'] = true;
+      expect(
+        sessionStartDefaultsFromJson(legacy)?.networkAccessEnabled,
+        isNull,
+      );
     });
 
     test('serializes and restores codex auto review default', () {

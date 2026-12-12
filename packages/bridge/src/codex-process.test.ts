@@ -242,7 +242,7 @@ describe("CodexProcess (app-server)", () => {
       type: "subAgentActivity", id: "b", kind: "started", agentThreadId: "child", agentPath: "/worker",
     } });
     expect(messages.filter(m => m.type === "assistant").map(m => m.message.content[0])).toMatchObject([
-      { text: "Choose\n\nWhich?\n- A\n- B" },
+      { text: "Choose\n\nWhich?\n- A\n- B", asyncInput: { intro: "Choose" } },
       { name: "SubAgent", input: { tool: "started", receiverThreadIds: ["child"] } },
     ]);
     expect(messages.at(-1)).toMatchObject({ type: "tool_result", toolUseId: "b" });
@@ -5352,6 +5352,75 @@ describe("CodexProcess (app-server)", () => {
     );
 
     proc.stop();
+  });
+
+  it.each(["configured", undefined])("restores the default model on bot resume (config=%s)", async configured => {
+    const proc = new CodexProcess("linux");
+    const request = vi.spyOn(proc as any, "request").mockImplementation(async (method) => {
+      if (method === "config/read") return { config: { model: configured } };
+      if (method === "model/list") return { data: [{ model: "other" }, { model: "catalog", isDefault: true }] };
+      return {
+        thread: { id: "thread" }, approvalPolicy: "never",
+        sandbox: { type: "readOnly", networkAccess: false },
+      };
+    });
+    try {
+      proc.start("/tmp/bot", {
+        threadId: "thread", sandboxMode: "read-only", approvalPolicy: "never",
+        coordinator: { instructions: "Coordinate only", restoreModelDefaults: true },
+      });
+      await proc.waitUntilReady();
+      const params = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
+      expect(params).toMatchObject({ threadId: "thread", model: configured ?? "catalog" });
+      expect(params).not.toHaveProperty("config.model_reasoning_effort");
+      if (configured) expect(request.mock.calls.map(([method]) => method)).not.toContain("model/list");
+    } finally {
+      proc.stop();
+    }
+  });
+
+  it.each([true, false])("checks coordinator restrictions before accepting input (safe=%s)", async safe => {
+    const proc = new CodexProcess("linux");
+    const internal = proc as any;
+    const request = vi.spyOn(internal, "request").mockImplementation(async (...args: unknown[]) => {
+      if (args[0] === "config/read") {
+        return { config: { mcp_servers: { inherited: { command: "ignored" } } } };
+      }
+      return {
+        thread: { id: "coordinator-thread" }, approvalPolicy: "never",
+        sandbox: { type: "readOnly", networkAccess: !safe },
+      };
+    });
+    try {
+      proc.start("/tmp/bot", {
+        coordinator: { instructions: "Coordinate only", voice: true },
+        sandboxMode: "read-only", approvalPolicy: "never",
+      });
+      if (!safe) {
+        await expect(proc.waitUntilReady()).rejects.toThrow("read-only bot sandbox");
+        return;
+      }
+      await proc.waitUntilReady();
+      const params = request.mock.calls.find(([method]) => method === "thread/start")?.[1];
+      expect(params).toMatchObject({
+        developerInstructions: "Coordinate only", ephemeral: true, environments: [],
+        config: {
+          web_search: "disabled", mcp_servers: { inherited: { enabled: false } },
+          features: { shell_tool: false, apps: false, hooks: false, multi_agent: false },
+        },
+      });
+      internal.handleNotification("app/list/updated", {});
+      await tick();
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("app/list");
+      const notifications = vi.fn();
+      proc.on("realtime", notifications);
+      internal.handleNotification("thread/realtime/closed", { threadId: "unrelated" });
+      expect(notifications).not.toHaveBeenCalled();
+      internal.handleNotification("thread/realtime/closed", { threadId: "coordinator-thread" });
+      expect(notifications).toHaveBeenCalledOnce();
+    } finally {
+      proc.stop();
+    }
   });
 
   it("ignores completion entity update echoes during fetch cooldown", async () => {

@@ -18,6 +18,8 @@ class CodexSettingsSheet extends StatefulWidget {
   final ReasoningEffort initialEffort;
   final CodexSpeed initialSpeed;
   final bool showExtendedEfforts;
+  final bool showPersistent;
+  final ReasoningEffort? previousEffort;
   final ModelPickerStyle modelPickerStyle;
   final void Function(String model, ReasoningEffort effort) onModelChanged;
   final void Function(String model, ReasoningEffort effort) onEffortChanged;
@@ -37,6 +39,8 @@ class CodexSettingsSheet extends StatefulWidget {
     required this.initialEffort,
     required this.initialSpeed,
     this.showExtendedEfforts = false,
+    this.showPersistent = false,
+    this.previousEffort,
     this.modelPickerStyle = ModelPickerStyle.bottomSheet,
     required this.onModelChanged,
     required this.onEffortChanged,
@@ -147,6 +151,8 @@ class _CodexSettingsSheetState extends State<CodexSettingsSheet> {
                 onChanged: _selectEffort,
                 sliderKey: 'codex_effort_slider',
                 includeExtended: widget.showExtendedEfforts,
+                showPersistent: widget.showPersistent,
+                previousEffort: widget.previousEffort,
               ),
               advancedChild: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -201,7 +207,14 @@ class _CodexSettingsSheetState extends State<CodexSettingsSheet> {
     _showPicker<ReasoningEffort>(
       context: context,
       title: AppLocalizations.of(context).effort,
-      values: _efforts,
+      values: _efforts
+          .where(
+            (e) =>
+                widget.showPersistent ||
+                e != ReasoningEffort.persistent ||
+                e == _effort,
+          )
+          .toList(),
       selected: _effort,
       label: (effort) => effort.label,
       subtitle: (effort) => effort == ReasoningEffort.ultra

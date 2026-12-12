@@ -223,6 +223,7 @@ class BridgeService implements BridgeServiceBase {
   Map<String, List<String>> _claudeModelEfforts = {};
   List<String> _codexModels = [];
   Map<String, List<String>> _codexModelReasoningEfforts = {};
+  Set<String> _codexFallbackEffortModels = const {};
   Map<String, List<String>> _codexModelServiceTiers = {};
   Map<String, List<CodexSpeed>> _codexModelServiceTierMetadata = {};
   List<String> _codexProfiles = [];
@@ -231,6 +232,11 @@ class BridgeService implements BridgeServiceBase {
   String? _bridgeVersion;
   ProtocolCompatibility? _protocolCompatibility;
   Set<String> _protocolCapabilities = const {};
+
+  Set<String> get botCapabilities => {
+    for (final flag in _protocolCapabilities)
+      if (flag == 'bots_v1' || flag.startsWith('bot_')) flag,
+  };
   String? _promptHistoryBridgeId;
   final Map<String, String> _knownBridgeIdsByTarget = {};
   UsageResultMessage? _lastUsageResult;
@@ -539,6 +545,11 @@ class BridgeService implements BridgeServiceBase {
 
   /// Bridge understands the remote terminal protocol (`terminal_*`).
   bool get supportsTerminal => _protocolCapabilities.contains('terminal_v1');
+
+  /// Bridge honours `interrupt.target`, so Claude background tasks can be
+  /// stopped while a turn runs.
+  bool get supportsInterruptTarget =>
+      _protocolCapabilities.contains('interrupt_target_v1');
 
   String? projectRequestIdForWire(String requestId) =>
       supportsProjectRequestCorrelation ? requestId : null;
@@ -905,6 +916,9 @@ class BridgeService implements BridgeServiceBase {
   List<ClaudeModelOption> get claudeModelOptions => _claudeModelOptions;
   Map<String, List<String>> get claudeModelEfforts => _claudeModelEfforts;
   List<String> get codexModels => _codexModels;
+
+  /// Models whose effort choices are estimates for older session clients.
+  Set<String> get codexFallbackEffortModels => _codexFallbackEffortModels;
   Map<String, List<String>> get codexModelReasoningEfforts =>
       _codexModelReasoningEfforts;
   Map<String, List<String>> get codexModelServiceTiers =>
@@ -1279,6 +1293,7 @@ class BridgeService implements BridgeServiceBase {
                 :final claudeModelEfforts,
                 :final codexModels,
                 :final codexModelReasoningEfforts,
+                :final codexFallbackEffortModels,
                 :final codexModelServiceTiers,
                 :final codexModelServiceTierMetadata,
                 :final codexProfiles,
@@ -1297,6 +1312,7 @@ class BridgeService implements BridgeServiceBase {
                 _claudeModelEfforts = claudeModelEfforts;
                 _codexModels = codexModels;
                 _codexModelReasoningEfforts = codexModelReasoningEfforts;
+                _codexFallbackEffortModels = codexFallbackEffortModels;
                 _codexModelServiceTiers = codexModelServiceTiers;
                 _codexModelServiceTierMetadata = codexModelServiceTierMetadata;
                 _codexProfiles = codexProfiles;
@@ -1659,6 +1675,8 @@ class BridgeService implements BridgeServiceBase {
                 if (completer != null && !completer.isCompleted) {
                   completer.complete(SessionLinkResolveResult.resolved(msg));
                 }
+              case BotResponseMessage() || BotUpdateMessage():
+                _messageController.add(msg);
               case PushRegistrationResultMessage():
                 // Global settings state consumes this acknowledgement. Do not
                 // route its token through per-session chat streams.
@@ -2130,6 +2148,7 @@ class BridgeService implements BridgeServiceBase {
     _claudeModelEfforts = const {};
     _codexModels = const [];
     _codexModelReasoningEfforts = const {};
+    _codexFallbackEffortModels = const {};
     _codexModelServiceTiers = const {};
     _codexModelServiceTierMetadata = const {};
     _codexProfiles = const [];
@@ -2459,7 +2478,7 @@ class BridgeService implements BridgeServiceBase {
         const Duration(seconds: 20),
       );
     }
-    onOutgoingMessage?.call(message);
+    if (message.type != 'bot_request') onOutgoingMessage?.call(message);
     if (_disposed) return;
     final canSendBeforeNegotiation = message.type == 'client_capabilities';
     final protocolReady = _protocolCompatibility?.isCompatible ?? false;
@@ -2548,6 +2567,9 @@ class BridgeService implements BridgeServiceBase {
   }
 
   void _queueOfflineMessage(ClientMessage message) {
+    // Bot actions expire, carry selected scopes, and are explicitly retried
+    // by operation id. Never replay them on a different connection.
+    if (message.type == 'bot_request') return;
     // Finder actions are immediate local UI commands, never replay after reconnect.
     if (message.type == 'reveal_file' || message.type == 'reveal_file_local') {
       return;
@@ -5142,8 +5164,18 @@ class BridgeService implements BridgeServiceBase {
   }
 
   @override
-  void interrupt(String sessionId, {bool retract = false}) {
-    send(ClientMessage.interrupt(sessionId: sessionId, retract: retract));
+  void interrupt(
+    String sessionId, {
+    bool retract = false,
+    InterruptTarget? target,
+  }) {
+    send(
+      ClientMessage.interrupt(
+        sessionId: sessionId,
+        retract: retract,
+        target: target,
+      ),
+    );
   }
 
   void registerPushToken({

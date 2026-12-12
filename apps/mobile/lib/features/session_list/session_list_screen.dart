@@ -12,6 +12,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../constants/app_constants.dart';
+import '../bots/bot_list.dart';
+import '../bots/bot_tabs.dart';
+import '../bots/state/bot_cubit.dart';
 import '../../l10n/app_localizations.dart';
 import '../../utils/network_endpoint.dart';
 import '../../utils/platform_helper.dart';
@@ -590,6 +593,11 @@ class _SessionListScreenState extends State<SessionListScreen>
     if (bridge.isConnected && bridge.lastUsageResult == null) {
       bridge.requestUsage();
     }
+    _usageTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (_wasBackgrounded) return;
+      final currentBridge = context.read<BridgeService>();
+      if (currentBridge.isConnected) currentBridge.requestUsage();
+    });
     // The Antigravity filter option follows a capability that arrives after
     // connecting and can change while connected.
     _antigravitySub = bridge.antigravityAvailabilityChanged.listen((_) {
@@ -1087,6 +1095,7 @@ class _SessionListScreenState extends State<SessionListScreen>
   }
 
   bool _wasBackgrounded = false;
+  late final Timer _usageTimer;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -1112,6 +1121,7 @@ class _SessionListScreenState extends State<SessionListScreen>
 
   @override
   void dispose() {
+    _usageTimer.cancel();
     final shell = _attachedShell;
     if (shell != null) {
       shell.newSessionHandler = null;
@@ -1375,6 +1385,7 @@ class _SessionListScreenState extends State<SessionListScreen>
             bridge.supportsAntigravity && settings.showAntigravityTab,
       ),
       showExtendedCodexEfforts: settings.showExtendedCodexEfforts,
+      showCodexPersistent: settings.showCodexPersistent,
       showHiddenDirectories: settings.showHiddenDirectories,
       modelPickerStyle: settings.modelPickerStyle,
       enabledClaudeModels: settings.enabledClaudeModels,
@@ -1662,7 +1673,17 @@ class _SessionListScreenState extends State<SessionListScreen>
     RecentSession session,
   ) async {
     final provider = providerFromRaw(session.provider);
-    final codexModels = context.read<BridgeService>().codexModels;
+    final bridge = context.read<BridgeService>();
+    final codexModels = bridge.codexModels;
+    final model =
+        normalizeCodexModelForAvailableList(session.codexModel, codexModels) ??
+        session.codexModel;
+    final effort = reasoningEffortFromRaw(session.codexModelReasoningEffort);
+    final allowPersistent =
+        context.read<SettingsCubit>().state.showCodexPersistent &&
+        model == session.codexModel &&
+        (bridge.codexModelReasoningEfforts[model]?.contains('persistent') ??
+            false);
     final existingWorktreePath = session.resumeCwd;
     final hasExistingWorktree =
         existingWorktreePath != null && existingWorktreePath.isNotEmpty;
@@ -1735,18 +1756,14 @@ class _SessionListScreenState extends State<SessionListScreen>
       useWorktree: hasExistingWorktree,
       worktreeBranch: session.gitBranch.isNotEmpty ? session.gitBranch : null,
       existingWorktreePath: hasExistingWorktree ? existingWorktreePath : null,
-      model:
-          normalizeCodexModelForAvailableList(
-            session.codexModel,
-            codexModels,
-          ) ??
-          session.codexModel,
+      model: model,
       sandboxMode: provider == Provider.codex
           ? sandboxModeFromRaw(session.codexSandboxMode)
           : sandboxModeFromRaw(sessionSettings?['sandboxMode'] as String?),
-      modelReasoningEffort: reasoningEffortFromRaw(
-        session.codexModelReasoningEffort,
-      ),
+      modelReasoningEffort:
+          effort == ReasoningEffort.persistent && !allowPersistent
+          ? null
+          : effort,
       codexSpeed: codexSpeedFromRaw(session.codexServiceTier),
       networkAccessEnabled: session.codexNetworkAccessEnabled,
       webSearchMode: webSearchModeFromRaw(session.codexWebSearchMode),
@@ -2605,8 +2622,21 @@ class _SessionListScreenState extends State<SessionListScreen>
 
     final hasStrip = DuoStripScope.hasStrip(context);
     final shell = WorkspaceShellScreen.maybeOf(context);
+    final bots = context.select<BotCubit?, (bool, bool, bool)>(
+      (c) => (
+        c?.state.showTabs(widget.embedded) ?? false,
+        c?.state.botsSelected ?? false,
+        c?.state.botsFirst ?? false,
+      ),
+    );
+    final botsActive = bots.$1 && bots.$2;
     final showNewSession =
-        showConnectedUI && MediaQuery.of(context).viewInsets.bottom == 0;
+        !botsActive &&
+        showConnectedUI &&
+        MediaQuery.of(context).viewInsets.bottom == 0;
+    final newSessionAction = showNewSession && !hasStrip
+        ? _showNewSessionDialog
+        : null;
 
     // With an iPhone Duo strip, a connected list puts search and New there;
     // settings and disconnect live in the bridge menu of the title.
@@ -2659,6 +2689,7 @@ class _SessionListScreenState extends State<SessionListScreen>
           ),
       ],
       child: Scaffold(
+        extendBody: bots.$1,
         appBar: widget.embedded
             ? PreferredSize(
                 preferredSize: Size.fromHeight(
@@ -2725,17 +2756,35 @@ class _SessionListScreenState extends State<SessionListScreen>
                   ],
                 ),
               ),
-        body: body,
+        body: bots.$1
+            ? IndexedStack(
+                index: botsActive ? 1 : 0,
+                children: [
+                  TickerMode(enabled: !botsActive, child: body),
+                  TickerMode(
+                    enabled: botsActive,
+                    child: BotsScreen(onSettings: _openSettings),
+                  ),
+                ],
+              )
+            : body,
+        bottomNavigationBar: bots.$1
+            ? BotTabs(
+                botsFirst: bots.$3,
+                selected: botsActive,
+                onNewSession: newSessionAction,
+              )
+            : null,
         floatingActionButtonLocation: widget.embedded
             ? FloatingActionButtonLocation.startFloat
             : FloatingActionButtonLocation.endFloat,
-        floatingActionButton: showNewSession && !hasStrip
+        floatingActionButton: !bots.$1 && newSessionAction != null
             ? Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: FloatingActionButton.extended(
                   key: const ValueKey('new_session_fab'),
                   heroTag: null,
-                  onPressed: _showNewSessionDialog,
+                  onPressed: newSessionAction,
                   icon: const Icon(Icons.add),
                   label: const Text('New'),
                 ),
@@ -2799,6 +2848,7 @@ class _SessionListScreenState extends State<SessionListScreen>
             onRefresh: () async => _refresh(),
             child: HomeContent(
               key: _homeContentKey,
+              embedded: widget.embedded,
               connectionState: displayConnectionState,
               showReconnectBanner: !_headerShowsStatus(context),
               bridgeVersion: bridge.bridgeVersion,
@@ -2813,6 +2863,8 @@ class _SessionListScreenState extends State<SessionListScreen>
               exhaustedProjectPaths: slState.exhaustedProjectPaths,
               projectSessionDisplayLimits: slState.projectSessionDisplayLimits,
               pinnedSessionKeys: slState.pinnedSessionKeys,
+              prioritizePinnedRecentSessions:
+                  slState.prioritizePinnedRecentSessions,
               pinnedProjectPaths: slState.pinnedProjectPaths,
               prioritizePinnedRunningSessions:
                   settingsState.prioritizePinnedRunningSessions,

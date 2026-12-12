@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../services/bridge_service.dart';
 import '../../../services/android_voice_call.dart';
+import '../../../services/voice_call_slot.dart';
 import '../../../l10n/app_localizations.dart';
 
 class CodexVoiceButton extends StatelessWidget {
@@ -25,7 +26,7 @@ class CodexVoiceButton extends StatelessWidget {
           return const SizedBox.shrink();
         }
         return ListenableBuilder(
-          listenable: host.call,
+          listenable: Listenable.merge([host.call, VoiceCallSlot.owner]),
           builder: (context, _) => IconButton(
             key: const ValueKey('codex_voice_call'),
             icon: Icon(
@@ -38,7 +39,9 @@ class CodexVoiceButton extends StatelessWidget {
                 : AppLocalizations.of(context).codexVoiceEnd,
             onPressed: host.call.value != null
                 ? host.dismiss
-                : () => host.start(bridge, sessionId),
+                : VoiceCallSlot.owner.value == null
+                ? () => host.start(bridge, sessionId)
+                : null,
           ),
         );
       },
@@ -71,6 +74,7 @@ class _CodexVoiceHostState extends State<CodexVoiceHost>
   void start(BridgeService bridge, String sessionId) {
     if (call.value?.active == true) return;
     final next = _VoiceCall(bridge, sessionId, AppLocalizations.of(context));
+    if (!VoiceCallSlot.acquire(next)) return;
     call.value = next;
     next.connect();
   }
@@ -326,7 +330,13 @@ class _VoiceCall extends ChangeNotifier {
     _timeout?.cancel();
     if (sent) bridge.sendCodexLive(_message('codex_voice_stop'));
     final mic = _mic;
-    if (mic != null) unawaited(_releaseMic(mic));
+    if (mic == null) {
+      VoiceCallSlot.release(this);
+    } else {
+      unawaited(
+        _releaseMic(mic).whenComplete(() => VoiceCallSlot.release(this)),
+      );
+    }
     final peer = _peer;
     if (peer != null) unawaited(peer.close().whenComplete(peer.dispose));
     if (message != null) status = message;

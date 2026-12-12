@@ -109,6 +109,12 @@ final _groups = <_SettingGroupInfo>[
       (l) => l.localBridgeSettingCodexAssistReasoningEffortDesc,
     ),
     LocalBridgeSettingInfo(
+      'bots',
+      Icons.smart_toy_outlined,
+      (l) => l.botBridge,
+      (l) => l.botBridgeDetail,
+    ),
+    LocalBridgeSettingInfo(
       'sessionMessaging',
       Icons.forum_outlined,
       (l) => l.localBridgeSettingSessionMessaging,
@@ -245,6 +251,7 @@ class LocalBridgeSettingTile extends StatelessWidget {
     }
     return switch (value) {
       null => l.localBridgeSettingNotSet,
+      final List<Object?> dirs when dirs.isEmpty => l.localBridgeSettingNotSet,
       final List<Object?> dirs when dirs.contains('*') =>
         l.localBridgeAllowedDirsAll,
       final List<Object?> dirs => dirs.join('\n'),
@@ -268,6 +275,7 @@ class LocalBridgeSettingTile extends StatelessWidget {
         allowAll: setting.key == 'allowedDirs',
         // Only the project folders need at least one entry.
         allowEmpty: setting.key != 'allowedDirs',
+        saveEmptyAsList: setting.allowEmpty,
         suggestions: setting.key == 'readOnlyDirs'
             ? readOnlyFolderSuggestions(l)
             : const [],
