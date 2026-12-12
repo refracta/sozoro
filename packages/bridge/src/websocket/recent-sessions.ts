@@ -35,7 +35,7 @@ export function codexThreadToRecentSession(
     firstPrompt: indexed?.firstPrompt || preview || "",
     ...(indexed?.lastPrompt ? { lastPrompt: indexed.lastPrompt } : {}),
     created: threadTimestampToIso(thread.createdAt),
-    modified: threadTimestampToIso(thread.updatedAt),
+    modified: threadTimestampToIso(thread.recencyAt ?? thread.updatedAt),
     gitBranch: thread.gitBranch ?? "",
     projectPath: thread.cwd,
     ...(indexed?.resumeCwd ? { resumeCwd: indexed.resumeCwd } : {}),
@@ -397,6 +397,7 @@ export async function listPinnedCodexSessions(
             matchesWorkspace(enrichRecentSessionWorkspace(server, session))
         : undefined,
     });
+    await server.codexThreadSnapshot.applyRecency(entries);
     return entries.map((entry) => enrichRecentSessionWorkspace(server, entry));
   } catch (err) {
     console.warn(`[ws] Failed to resolve pinned Codex sessions: ${err}`);
@@ -481,6 +482,7 @@ export async function listWorkspaceFilteredIndexedSessions(
   const result = await getAllRecentSessions({
     limit,
     offset: 0,
+    applyCodexRecency: (entries) => server.codexThreadSnapshot.applyRecency(entries),
     // Project identity is authoritative. Do not pre-filter by the current
     // primary root: assignments may retain an older snapshot or worktree cwd.
     provider: msg.provider,
@@ -587,6 +589,7 @@ export async function listRecentAllProviderSessions(
     getAllRecentSessions({
       limit: sourceLimit,
       offset: 0,
+      applyCodexRecency: (entries) => server.codexThreadSnapshot.applyRecency(entries),
       projectPath: msg.projectPath,
       namedOnly: msg.namedOnly,
       searchQuery: msg.searchQuery,

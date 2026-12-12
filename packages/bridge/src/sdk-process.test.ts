@@ -3,9 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  parseRule,
-  matchesSessionRule,
-  buildSessionRule,
+  canArmBypassPermissions,
   buildAskUserAnswers,
   resolvePermissionMode,
   ACCEPT_EDITS_AUTO_APPROVE,
@@ -100,130 +98,16 @@ describe("ACCEPT_EDITS_AUTO_APPROVE", () => {
   });
 });
 
-// ---- parseRule ----
 
-describe("parseRule", () => {
-  it("parses simple tool name", () => {
-    expect(parseRule("Edit")).toEqual({ toolName: "Edit" });
+describe("canArmBypassPermissions", () => {
+  it("arms non-root processes", () => {
+    expect(canArmBypassPermissions(501, {})).toBe(true);
+    expect(canArmBypassPermissions(undefined, {})).toBe(true);
   });
 
-  it("parses ToolName(content) format", () => {
-    expect(parseRule("Bash(npm:*)")).toEqual({
-      toolName: "Bash",
-      ruleContent: "npm:*",
-    });
-  });
-
-  it("parses ToolName(content) with complex content", () => {
-    expect(parseRule("Bash(git commit -m:*)")).toEqual({
-      toolName: "Bash",
-      ruleContent: "git commit -m:*",
-    });
-  });
-
-  it("returns toolName only for empty parens (no content inside)", () => {
-    // Empty parens "Bash()" -> regex requires [^)]+ so it won't match
-    expect(parseRule("Bash()")).toEqual({ toolName: "Bash()" });
-  });
-
-  it("handles tool name with no parens", () => {
-    expect(parseRule("WebSearch")).toEqual({ toolName: "WebSearch" });
-  });
-});
-
-// ---- matchesSessionRule ----
-
-describe("matchesSessionRule", () => {
-  it("matches exact tool name rule", () => {
-    const rules = new Set(["Edit"]);
-    expect(matchesSessionRule("Edit", {}, rules)).toBe(true);
-  });
-
-  it("does not match different tool name", () => {
-    const rules = new Set(["Edit"]);
-    expect(matchesSessionRule("Write", {}, rules)).toBe(false);
-  });
-
-  it("matches Bash prefix rule with :* suffix", () => {
-    const rules = new Set(["Bash(npm:*)"]);
-    expect(matchesSessionRule("Bash", { command: "npm install foo" }, rules)).toBe(true);
-  });
-
-  it("matches Bash prefix rule - first word match", () => {
-    const rules = new Set(["Bash(git:*)"]);
-    expect(matchesSessionRule("Bash", { command: "git status" }, rules)).toBe(true);
-  });
-
-  it("does not match Bash prefix rule with different command", () => {
-    const rules = new Set(["Bash(npm:*)"]);
-    expect(matchesSessionRule("Bash", { command: "git push" }, rules)).toBe(false);
-  });
-
-  it("matches Bash exact command rule", () => {
-    const rules = new Set(["Bash(ls -la)"]);
-    expect(matchesSessionRule("Bash", { command: "ls -la" }, rules)).toBe(true);
-  });
-
-  it("does not match Bash exact rule with different command", () => {
-    const rules = new Set(["Bash(ls -la)"]);
-    expect(matchesSessionRule("Bash", { command: "ls -l" }, rules)).toBe(false);
-  });
-
-  it("returns false for empty rules set", () => {
-    expect(matchesSessionRule("Edit", {}, new Set())).toBe(false);
-  });
-
-  it("matches when multiple rules exist", () => {
-    const rules = new Set(["Read", "Edit", "Bash(npm:*)"]);
-    expect(matchesSessionRule("Edit", {}, rules)).toBe(true);
-    expect(matchesSessionRule("Bash", { command: "npm test" }, rules)).toBe(true);
-  });
-
-  it("skips non-matching rules and finds match", () => {
-    const rules = new Set(["Read", "Bash(git:*)"]);
-    expect(matchesSessionRule("Bash", { command: "git log" }, rules)).toBe(true);
-  });
-
-  it("handles Bash rule when input has no command field", () => {
-    const rules = new Set(["Bash(npm:*)"]);
-    expect(matchesSessionRule("Bash", {}, rules)).toBe(false);
-  });
-
-  it("handles Bash rule when command is not a string", () => {
-    const rules = new Set(["Bash(npm:*)"]);
-    expect(matchesSessionRule("Bash", { command: 123 }, rules)).toBe(false);
-  });
-});
-
-// ---- buildSessionRule ----
-
-describe("buildSessionRule", () => {
-  it("builds Bash prefix rule from command", () => {
-    expect(buildSessionRule("Bash", { command: "npm install foo" })).toBe("Bash(npm:*)");
-  });
-
-  it("builds Bash prefix rule from single-word command", () => {
-    expect(buildSessionRule("Bash", { command: "ls" })).toBe("Bash(ls:*)");
-  });
-
-  it("returns tool name only for non-Bash tool", () => {
-    expect(buildSessionRule("Edit", { file_path: "/tmp/foo" })).toBe("Edit");
-  });
-
-  it("returns tool name only for Bash with no command", () => {
-    expect(buildSessionRule("Bash", {})).toBe("Bash");
-  });
-
-  it("returns tool name only for Bash with non-string command", () => {
-    expect(buildSessionRule("Bash", { command: 42 })).toBe("Bash");
-  });
-
-  it("handles Bash with whitespace-padded command", () => {
-    expect(buildSessionRule("Bash", { command: "  git status  " })).toBe("Bash(git:*)");
-  });
-
-  it("returns tool name for Bash with empty string command", () => {
-    expect(buildSessionRule("Bash", { command: "" })).toBe("Bash");
+  it("arms root only inside a sandbox", () => {
+    expect(canArmBypassPermissions(0, {})).toBe(false);
+    expect(canArmBypassPermissions(0, { IS_SANDBOX: "1" })).toBe(true);
   });
 });
 
@@ -800,103 +684,135 @@ describe("sdkMessageToServerMessage", () => {
 // ---- SdkProcess.approveAlways permission mode transition ----
 
 describe("SdkProcess.approveAlways", () => {
-  /** Create a SdkProcess and inject a pending permission via private fields. */
-  function setupApproveAlways(toolName: string, initialMode?: string) {
+  /** Ask through canUseTool so the pending entry carries the SDK options. */
+  function ask(
+    toolName: string,
+    input: Record<string, unknown>,
+    options: Record<string, unknown> = {},
+    initialMode = "default",
+  ) {
     const proc = new SdkProcess();
     const internal = proc as any;
-    internal._permissionMode = initialMode ?? "default";
+    internal._permissionMode = initialMode;
     internal._sessionId = "test-session";
-
-    const resolve = vi.fn();
-    internal.pendingPermissions.set("tool-1", {
-      resolve,
-      toolName,
-      input: { file_path: "/test/file.ts" },
-    });
-
     const messages: ServerMessage[] = [];
     proc.on("message", (msg) => messages.push(msg));
-
-    return { proc, resolve, messages };
+    const result = internal.handleCanUseTool(toolName, input, {
+      signal: new AbortController().signal,
+      toolUseID: "tool-1",
+      ...options,
+    }) as Promise<any>;
+    const request = messages.find((m) => m.type === "permission_request") as any;
+    return { proc, result, messages, request };
   }
 
-  it("emits set_permission_mode when file-edit tool is always-approved", () => {
-    const { proc, resolve, messages } = setupApproveAlways("Edit");
+  const npmSuggestion = {
+    type: "addRules",
+    rules: [{ toolName: "Bash", ruleContent: "npm test:*" }],
+    behavior: "allow",
+    destination: "localSettings",
+  };
+
+  it("returns the SDK's suggestions, kept in the session", async () => {
+    const { proc, result, request } = ask(
+      "Bash",
+      { command: "npm test" },
+      { suggestions: [npmSuggestion] },
+    );
+    expect(request.input.availableDecisions).toBeUndefined();
 
     proc.approveAlways("tool-1");
 
-    // Should emit set_permission_mode with acceptEdits
-    const modeMsg = messages.find(
-      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode"
-    );
-    expect(modeMsg).toBeDefined();
-    expect((modeMsg as any).permissionMode).toBe("acceptEdits");
-    expect((modeMsg as any).sessionId).toBe("test-session");
-
-    // Internal state should be updated
-    expect(proc.permissionMode).toBe("acceptEdits");
-
-    // Resolve should have been called with allow + updatedPermissions
-    expect(resolve).toHaveBeenCalledWith(
-      expect.objectContaining({
-        behavior: "allow",
-        updatedPermissions: expect.arrayContaining([
-          expect.objectContaining({ type: "addRules", destination: "session" }),
-        ]),
-      })
-    );
+    expect(await result).toEqual({
+      behavior: "allow",
+      updatedInput: { command: "npm test" },
+      updatedPermissions: [{ ...npmSuggestion, destination: "session" }],
+      decisionClassification: "user_permanent",
+    });
   });
 
-  it("emits set_permission_mode for Write tool", () => {
-    const { proc, messages } = setupApproveAlways("Write");
+  it("never sends a whole-tool rule when the SDK offers none", async () => {
+    const { proc, result, request } = ask("Bash", { command: "rm -rf build" });
+    expect(request.input.availableDecisions).toEqual(["accept", "decline"]);
 
     proc.approveAlways("tool-1");
 
-    const modeMsg = messages.find(
-      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode"
+    const answer = await result;
+    expect(answer.behavior).toBe("allow");
+    expect(answer.updatedPermissions).toBeUndefined();
+  });
+
+  it("does not offer always when the SDK suppresses it", async () => {
+    const { proc, result, request } = ask(
+      "Bash",
+      { command: "git push" },
+      { suggestions: [npmSuggestion], suppressAlwaysAllowRule: true },
     );
-    expect(modeMsg).toBeDefined();
+    expect(request.input.availableDecisions).toEqual(["accept", "decline"]);
+
+    proc.approveAlways("tool-1");
+
+    expect((await result).updatedPermissions).toBeUndefined();
+  });
+
+  it("asks the CLI again instead of matching earlier approvals itself", async () => {
+    const first = ask("Bash", { command: "npm test" }, { suggestions: [npmSuggestion] });
+    first.proc.approveAlways("tool-1");
+    await first.result;
+
+    const internal = first.proc as any;
+    void internal.handleCanUseTool("Bash", { command: "npm test && rm -rf x" }, {
+      signal: new AbortController().signal,
+      toolUseID: "tool-2",
+    });
+    expect(first.proc.getPendingPermission("tool-2")).toBeDefined();
+  });
+
+  it("switches file edits to acceptEdits and reports the mode", async () => {
+    const { proc, result, messages } = ask("Edit", { file_path: "/test/file.ts" });
+
+    proc.approveAlways("tool-1");
+
+    expect((await result).updatedPermissions).toEqual([
+      { type: "setMode", mode: "acceptEdits", destination: "session" },
+    ]);
+    const modeMsg = messages.find(
+      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode",
+    ) as any;
+    expect(modeMsg?.permissionMode).toBe("acceptEdits");
+    expect(modeMsg?.sessionId).toBe("test-session");
     expect(proc.permissionMode).toBe("acceptEdits");
   });
 
-  it("does NOT emit set_permission_mode for non-file-edit tool (Bash)", () => {
-    const { proc, messages } = setupApproveAlways("Bash");
+  it("does NOT re-emit when already in acceptEdits mode", async () => {
+    const { proc, result, messages } = ask("Write", { file_path: "/a" }, {}, "acceptEdits");
 
     proc.approveAlways("tool-1");
+    await result;
 
-    const modeMsg = messages.find(
-      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode"
+    expect(messages.some(
+      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode",
+    )).toBe(false);
+  });
+
+  it("does NOT change the mode for a rule suggestion", async () => {
+    const { proc, result, messages } = ask(
+      "Bash",
+      { command: "npm test" },
+      { suggestions: [npmSuggestion] },
     );
-    expect(modeMsg).toBeUndefined();
+
+    proc.approveAlways("tool-1");
+    await result;
+
+    expect(messages.some(
+      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode",
+    )).toBe(false);
     expect(proc.permissionMode).toBe("default");
-  });
-
-  it("does NOT emit set_permission_mode for non-file-edit tool (Read)", () => {
-    const { proc, messages } = setupApproveAlways("Read");
-
-    proc.approveAlways("tool-1");
-
-    const modeMsg = messages.find(
-      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode"
-    );
-    expect(modeMsg).toBeUndefined();
-    expect(proc.permissionMode).toBe("default");
-  });
-
-  it("does NOT re-emit when already in acceptEdits mode", () => {
-    const { proc, messages } = setupApproveAlways("Edit", "acceptEdits");
-
-    proc.approveAlways("tool-1");
-
-    const modeMsg = messages.find(
-      (m) => m.type === "system" && (m as any).subtype === "set_permission_mode"
-    );
-    expect(modeMsg).toBeUndefined();
-    expect(proc.permissionMode).toBe("acceptEdits");
   });
 
   it("reports whether a requested tool action was accepted", () => {
-    const { proc } = setupApproveAlways("Bash");
+    const { proc } = ask("Bash", { command: "ls" });
 
     expect(proc.approveAlways("tool-1")).toBe(true);
     expect(proc.approve("missing")).toBe(false);
@@ -1699,6 +1615,11 @@ describe("SdkProcess Claude authentication", () => {
       type: "preset",
       preset: "claude_code",
     });
+    // Armed so the app can switch the running session to bypassPermissions.
+    expect(mockSdkQuery.mock.calls[0][0].options.perTaskStopAffordance).toBe(true);
+    if (canArmBypassPermissions()) {
+      expect(mockSdkQuery.mock.calls[0][0].options.allowDangerouslySkipPermissions).toBe(true);
+    }
     expect(proc.sessionId).toBe("bedrock-session");
     expect(messages).toContainEqual(expect.objectContaining({
       type: "system",
@@ -2440,6 +2361,119 @@ describe("SdkProcess Claude authentication", () => {
         errorCode: "claude_max_output_tokens",
       },
     ]);
+    // The turn still ends with one failed result so the app marks it done.
+    const resultIndex = messages.findIndex((m) => m.type === "result");
+    expect(messages.filter((m) => m.type === "result")).toEqual([
+      expect.objectContaining({
+        type: "result",
+        subtype: "error",
+        error: "Claude reached the maximum response length before finishing.",
+        sessionId: "partial-error-session",
+      }),
+    ]);
+    expect(
+      messages.findIndex(
+        (m) => m.type === "error" && m.errorCode === "claude_max_output_tokens",
+      ),
+    ).toBeLessThan(resultIndex);
+  });
+
+  it("counts a typed-error turn's cost on its own failed result", async () => {
+    const { messages } = await runSdkMessages([
+      { type: "system", subtype: "init", session_id: "ede-cost", model: "m", apiKeySource: "user" },
+      {
+        type: "assistant",
+        session_id: "ede-cost",
+        uuid: "assistant-error",
+        error: "max_output_tokens",
+        message: { role: "assistant", content: [{ type: "text", text: "Partial" }] },
+      },
+      {
+        type: "result",
+        subtype: "error_during_execution",
+        errors: ["[ede_diagnostic] result_type=assistant stop_reason=max_tokens"],
+        total_cost_usd: 0.02,
+        duration_ms: 100,
+        session_id: "ede-cost",
+      },
+      {
+        type: "result",
+        subtype: "success",
+        result: "Done",
+        total_cost_usd: 0.05,
+        duration_ms: 100,
+        session_id: "ede-cost",
+      },
+    ]);
+
+    expect(
+      messages
+        .filter((m) => m.type === "result")
+        .map((m) => [(m as { subtype: string }).subtype, (m as { cost?: number }).cost]),
+    ).toEqual([["error", 0.02], ["success", 0.03]]);
+  });
+
+  it("reports a success result flagged is_error as a failed turn", async () => {
+    const { messages } = await runSdkMessages([
+      {
+        type: "assistant",
+        session_id: "is-error-session",
+        uuid: "assistant-api-error",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "API Error: 400 bad request" }],
+        },
+      },
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        api_error_status: 400,
+        result: "API Error: 400 bad request",
+        total_cost_usd: 0.01,
+        duration_ms: 100,
+        permission_denials: [],
+        session_id: "is-error-session",
+      },
+    ]);
+
+    expect(messages.filter((m) => m.type === "result")).toEqual([
+      expect.objectContaining({
+        type: "result",
+        subtype: "error",
+        error: "API Error: 400 bad request",
+      }),
+    ]);
+  });
+
+  it("keeps one failed result after a typed error when the result is flagged is_error", async () => {
+    const { messages } = await runSdkMessages([
+      {
+        type: "assistant",
+        session_id: "typed-is-error-session",
+        uuid: "assistant-server-error",
+        error: "server_error",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "API Error: 500 internal" }],
+        },
+      },
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        api_error_status: 500,
+        result: "API Error: 500 internal",
+        total_cost_usd: 0.01,
+        duration_ms: 100,
+        permission_denials: [],
+        session_id: "typed-is-error-session",
+      },
+    ]);
+
+    const results = messages.filter((m) => m.type === "result");
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ type: "result", subtype: "error" });
   });
 
   it("prefers a real result error over a pending assistant error", async () => {
@@ -3233,6 +3267,57 @@ describe("Claude result cost", () => {
         .map((m) => (m as { cost?: number }).cost),
     ).toEqual([1.8774, 0.2409, 0.05]);
   });
+
+  async function runResumed(usage?: () => Promise<unknown>) {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
+    const proc = new SdkProcess();
+    const messages: ServerMessage[] = [];
+    const exits: Array<number | null> = [];
+    proc.on("message", (m) => messages.push(m));
+    proc.on("exit", (c) => exits.push(c));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const result = (total: number) => ({
+      type: "result",
+      subtype: "success",
+      result: "Done",
+      total_cost_usd: total,
+      duration_ms: 1,
+      session_id: "resumed",
+    });
+    mockSdkQuery.mockReturnValueOnce({
+      async *[Symbol.asyncIterator]() {
+        await released;
+        yield { type: "system", subtype: "init", session_id: "resumed", model: "m", apiKeySource: "user" };
+        yield result(4.02);
+        yield result(4.05);
+      },
+      close: vi.fn(),
+      supportedCommands: vi.fn().mockResolvedValue([]),
+      ...(usage ? { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usage } : {}),
+    });
+    proc.start(process.cwd(), { sessionId: "resumed" });
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 2000 });
+    return messages
+      .filter((m) => m.type === "result")
+      .map((m) => (m as { cost?: number }).cost);
+  }
+
+  it("measures a resumed session's first turn from its starting total", async () => {
+    const usage = vi.fn().mockResolvedValue({ session: { total_cost_usd: 4 } });
+    const costs = await runResumed(usage);
+    expect(usage).toHaveBeenCalledWith({ skipBehaviors: true });
+    expect(costs.map((c) => (c === undefined ? c : Math.round(c * 100) / 100)))
+      .toEqual([0.02, 0.03]);
+  });
+
+  it("omits the first resumed result's cost when the starting total is unknown", async () => {
+    const costs = await runResumed(vi.fn().mockRejectedValue(new Error("unsupported")));
+    expect(costs[0]).toBeUndefined();
+    expect(Math.round(costs[1]! * 100) / 100).toBe(0.03);
+  });
 });
 
 describe("Claude per-turn init", () => {
@@ -3388,6 +3473,25 @@ describe("Claude background tasks", () => {
 
     expect(stopTask.mock.calls).toEqual([["a1"], ["b1"]]);
     expect(interrupt).not.toHaveBeenCalled();
+  });
+
+  it("keeps background tasks when only the turn is interrupted", () => {
+    const proc = new SdkProcess();
+    const internal = proc as any;
+    const interrupt = vi.fn(() => Promise.resolve());
+    const stopTask = vi.fn(() => Promise.resolve());
+    internal.queryInstance = { interrupt, stopTask };
+    internal._status = "idle";
+    internal._backgroundTasks = [{ taskId: "a1", taskType: "local_agent" }];
+
+    proc.interruptTurn();
+    expect(stopTask).not.toHaveBeenCalled();
+    expect(interrupt).not.toHaveBeenCalled();
+
+    internal._status = "running";
+    proc.interruptTurn();
+    expect(interrupt).toHaveBeenCalledOnce();
+    expect(stopTask).not.toHaveBeenCalled();
   });
 
   it("interrupts the running turn even with background tasks", () => {
@@ -3857,5 +3961,15 @@ describe("Claude live activity, parallel tool results, and session recap", () =>
         content: "Ready to push changes to main.",
       }),
     ]);
+  });
+});
+
+describe("SdkProcess.modeBeforePlan", () => {
+  it("remembers the last mode other than plan", async () => {
+    const proc = new SdkProcess();
+    await proc.setPermissionMode("acceptEdits");
+    await proc.setPermissionMode("plan");
+    expect(proc.permissionMode).toBe("plan");
+    expect(proc.modeBeforePlan).toBe("acceptEdits");
   });
 });

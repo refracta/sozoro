@@ -129,7 +129,14 @@ vi.mock("./sdk-process.js", () => ({
       return pending ? [pending] : [];
     });
     public getPendingPermission = vi.fn(() => undefined);
-    public start = vi.fn((_: string, __?: unknown) => {});
+    public startLimits: Record<string, unknown> = {};
+    public start = vi.fn((_: string, options?: Record<string, unknown>) => {
+      const { fallbackModel, maxTurns, maxBudgetUsd } = options ?? {};
+      this.startLimits = Object.fromEntries(
+        Object.entries({ fallbackModel, maxTurns, maxBudgetUsd })
+          .filter(([, value]) => value != null),
+      );
+    });
     public stop = vi.fn(() => {});
     public rewindFiles = vi.fn(async () => ({ canRewind: false }));
     public status = "idle";
@@ -530,6 +537,66 @@ describe("SessionManager codex path", () => {
       manager.getCachedCommands("claude", "/tmp/shared-project")
         ?.slashCommands,
     ).toEqual(["claude-command"]);
+  });
+
+  it("keeps Claude command descriptions on the names-only init", () => {
+    const sent: ServerMessage[] = [];
+    const manager = new SessionManager((_id, msg) => sent.push(msg));
+    manager.create("/tmp/claude-commands", undefined, undefined, undefined, "claude");
+
+    sdkInstances[0].emit("message", {
+      type: "system",
+      subtype: "supported_commands",
+      slashCommands: ["compact", "deploy"],
+      skills: ["deploy"],
+      skillMetadata: [{
+        name: "deploy",
+        path: "",
+        description: "Ship it (project)",
+        shortDescription: "Ship it (project)",
+        enabled: true,
+        scope: "project",
+      }],
+    } satisfies ServerMessage);
+    sdkInstances[0].emit("message", {
+      type: "system",
+      subtype: "init",
+      sessionId: "s1",
+      model: "m",
+      slashCommands: ["compact", "deploy"],
+      skills: [],
+    } satisfies ServerMessage);
+
+    const init = sent.find(
+      (m) => m.type === "system" && m.subtype === "init",
+    ) as Extract<ServerMessage, { type: "system" }> | undefined;
+    expect(init?.skillMetadata).toEqual([{
+      name: "deploy",
+      path: "",
+      description: "Ship it (project)",
+      enabled: true,
+      scope: "project",
+    }]);
+
+    // The next turn's init carries them again; history keeps one copy.
+    sdkInstances[0].emit("message", {
+      type: "system",
+      subtype: "init",
+      sessionId: "s1",
+      model: "m",
+      slashCommands: ["compact", "deploy"],
+      skills: [],
+    } satisfies ServerMessage);
+    const id = manager.list()[0].id;
+    const inits = manager.get(id)!.history.filter(
+      (m) => m.type === "system" && m.subtype === "init",
+    ) as Array<Extract<ServerMessage, { type: "system" }>>;
+    expect(inits).toHaveLength(2);
+    expect(inits[0].skillMetadata).toBeUndefined();
+    expect(inits[1].skillMetadata).toHaveLength(1);
+    expect(manager.get(id)!.historyEntries.map((e) => e.message)).toEqual(
+      manager.get(id)!.history,
+    );
   });
 
   it("keys completion caches by the effective worktree cwd", () => {
@@ -3257,5 +3324,44 @@ describe("SessionManager Antigravity fork & autoReview metadata", () => {
       "assistant",
       "system",
     ]);
+  });
+});
+
+describe("Claude restarts keep spawn-time limits", () => {
+  const limits = { fallbackModel: "sonnet", maxTurns: 8, maxBudgetUsd: 1 };
+
+  it("rewindConversation carries fallbackModel, maxTurns and maxBudgetUsd", () => {
+    const manager = new SessionManager(() => {});
+    const id = manager.create("/tmp/rewind", { ...limits });
+    expect(sdkInstances.at(-1)!.start).toHaveBeenCalledWith(
+      "/tmp/rewind",
+      expect.objectContaining(limits),
+    );
+    const session = manager.get(id)!;
+    session.claudeSessionId = "claude-session-1";
+    session.history.push(
+      { type: "user_input", text: "first", userMessageUuid: "user-1" } as ServerMessage,
+      {
+        type: "assistant",
+        message: { role: "assistant", content: [] },
+        messageUuid: "assistant-1",
+      } as unknown as ServerMessage,
+      { type: "user_input", text: "second", userMessageUuid: "user-2" } as ServerMessage,
+    );
+    (sdkInstances.at(-1) as unknown as { settings: unknown }).settings = {};
+
+    const onReady = vi.fn();
+    manager.rewindConversation(id, "user-2", onReady);
+
+    expect(onReady).toHaveBeenCalled();
+    expect(sdkInstances.at(-1)!.start).toHaveBeenLastCalledWith(
+      "/tmp/rewind",
+      expect.objectContaining({
+        sessionId: "claude-session-1",
+        resumeSessionAt: "assistant-1",
+        ...limits,
+      }),
+    );
+    manager.destroyAll();
   });
 });

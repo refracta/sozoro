@@ -182,6 +182,72 @@ describe("CodexProcess (app-server)", () => {
     proc.stop();
   });
 
+  it.each([true, false])("sends workspace and search config on start and resume (network=%s)", async (network) => {
+    const proc = new CodexProcess("linux");
+    const request = vi.spyOn(proc as any, "request").mockImplementation(async (...args: unknown[]) => {
+      if (args[0] === "config/read") {
+        return { config: { sandbox_workspace_write: { writable_roots: ["/tmp/configured"] } } };
+      }
+      return { thread: { id: "thread-settings" } };
+    });
+    try {
+      proc.start("/tmp/project", {
+        ...(network ? {} : { threadId: "thread-settings" }),
+        sandboxMode: "workspace-write", networkAccessEnabled: network,
+        additionalWritableRoots: ["/tmp/extra"], webSearchMode: "disabled",
+      });
+      await proc.waitUntilReady();
+      const params = request.mock.calls.find(([method]) =>
+        method === (network ? "thread/start" : "thread/resume"))?.[1];
+      expect(params).toMatchObject({ config: {
+        web_search: "disabled",
+        sandbox_workspace_write: {
+          network_access: network, writable_roots: ["/tmp/configured", "/tmp/extra"],
+        },
+      } });
+      expect(params).not.toHaveProperty("sandboxPolicy");
+      expect(params).not.toHaveProperty("webSearchMode");
+    } finally {
+      proc.stop();
+    }
+  });
+
+  it("rejects a running thread that retained network access after disabling it", async () => {
+    const proc = new CodexProcess("linux");
+    vi.spyOn(proc as any, "request").mockResolvedValue({
+      thread: { id: "running" }, sandbox: { type: "workspaceWrite", networkAccess: true },
+    });
+    try {
+      proc.start("/tmp/project", {
+        threadId: "running", sandboxMode: "workspace-write", networkAccessEnabled: false,
+      });
+      await expect(proc.waitUntilReady()).rejects.toThrow("retained network access");
+    } finally {
+      proc.stop();
+    }
+  });
+
+  it("includes async choices alongside streamed text and reports completed activity", () => {
+    const proc = new CodexProcess("linux");
+    const messages: any[] = [];
+    proc.on("message", (message) => messages.push(message));
+    const notify = (method: string, params: unknown) => (proc as any).handleNotification(method, params);
+    notify("turn/started", { turn: { id: "t" } });
+    notify("item/agentMessage/delta", { itemId: "a", delta: "Choose" });
+    notify("item/completed", { item: {
+      type: "agentMessage", id: "a", delivery: "async", text: "",
+      questions: [{ title: "Which?", options: ["A", "B"] }],
+    } });
+    notify("item/completed", { item: {
+      type: "subAgentActivity", id: "b", kind: "started", agentThreadId: "child", agentPath: "/worker",
+    } });
+    expect(messages.filter(m => m.type === "assistant").map(m => m.message.content[0])).toMatchObject([
+      { text: "Choose\n\nWhich?\n- A\n- B" },
+      { name: "SubAgent", input: { tool: "started", receiverThreadIds: ["child"] } },
+    ]);
+    expect(messages.at(-1)).toMatchObject({ type: "tool_result", toolUseId: "b" });
+  });
+
   it.each([false, true])("preserves inherited Ultrafast settings before input (resume=%s)", async (resume) => {
     const proc = new CodexProcess("linux");
     const requests: Array<{ method: string; params: any }> = [];
@@ -282,6 +348,7 @@ describe("CodexProcess (app-server)", () => {
   });
 
   it("normalizes unsupported GPT-6 Astra reasoning efforts to low", () => {
+    expect(normalizeCodexReasoningEffortForModel("gpt-6.3-astra", "none")).toBe("low");
     expect(
       normalizeCodexReasoningEffortForModel("gpt-6-astra", "none"),
     ).toBe("low");
@@ -2358,10 +2425,10 @@ describe("CodexProcess (app-server)", () => {
       .mockResolvedValueOnce({ data: [{ id: "turn1", items: [], status: "completed", startedAt: 1 }], nextCursor: "turn-page2" })
       .mockResolvedValueOnce({ data: [{ id: "turn2", items: [], status: "completed" }], nextCursor: null })
       .mockResolvedValueOnce({ data: [{ turnId: "turn1", item: first }], nextCursor: "item-page2" })
-      .mockResolvedValueOnce({ data: [{ turnId: "turn1", item: second }, { turnId: "turn2", item: first }], nextCursor: null });
+      .mockResolvedValueOnce({ data: [{ turnId: "turn1", item: second, completedAtMs: 2001 }, { turnId: "turn2", item: first }], nextCursor: null });
     await expect(proc.readThread("thr_read")).resolves.toEqual({
       id: "thr_read", turns: [
-        { id: "turn1", items: [first, second], itemsView: "full", status: "completed", startedAt: 1 },
+        { id: "turn1", items: [first, { ...second, completedAtMs: 2001 }], itemsView: "full", status: "completed", startedAt: 1 },
         { id: "turn2", items: [first], itemsView: "full", status: "completed" },
       ],
     });
@@ -3010,13 +3077,14 @@ describe("CodexProcess (app-server)", () => {
     proc.stop();
   });
 
-  it("sends reasoning effort on turn/start in default mode", async () => {
+  it.each(["high", "persistent"])("sends %s effort on thread and turn start", async (effort) => {
     const proc = new CodexProcess("linux");
 
     proc.start("/tmp/project-default-effort", {
+      model: "gpt-6.3-astra",
       sandboxMode: "workspace-write",
       approvalPolicy: "on-request",
-      modelReasoningEffort: "high",
+      modelReasoningEffort: effort,
     });
 
     const child = fakeChildren[0];
@@ -3033,7 +3101,7 @@ describe("CodexProcess (app-server)", () => {
     const startReq = nextOutgoingRequest(child);
     expect(startReq.params).toMatchObject({
       config: {
-        model_reasoning_effort: "high",
+        model_reasoning_effort: effort,
       },
     });
     child.stdout.emit(
@@ -3042,7 +3110,7 @@ describe("CodexProcess (app-server)", () => {
         id: startReq.id,
         result: {
           thread: { id: "thr_default_effort" },
-          reasoningEffort: "high",
+          reasoningEffort: effort,
         },
       })}\n`,
     );
@@ -3055,12 +3123,12 @@ describe("CodexProcess (app-server)", () => {
     const turnReq = nextOutgoingRequest(child);
     expect(turnReq.method).toBe("turn/start");
     expect(turnReq.params).toMatchObject({
-      effort: "high",
+      effort,
       collaborationMode: {
         mode: "default",
         settings: {
-          model: "gpt-5.5",
-          reasoning_effort: "high",
+          model: "gpt-6.3-astra",
+          reasoning_effort: effort,
         },
       },
     });
@@ -5805,3 +5873,26 @@ async function tick(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+describe("CodexProcess.listThreads", () => {
+  it("requests official recency ordering and reads the distinct timestamp", async () => {
+    const proc = new CodexProcess("linux");
+    const request = vi.spyOn(proc as any, "request").mockResolvedValue({
+      data: [{ id: "a", updatedAt: 90, recencyAt: 10 }],
+    });
+    const page = await proc.listThreads();
+    expect(request).toHaveBeenCalledWith("thread/list", expect.objectContaining({ sortKey: "recency_at" }));
+    expect(page.data[0]).toMatchObject({ updatedAt: 90, recencyAt: 10 });
+  });
+
+  it("keeps legacy ordering for subsequent pages when recency is unsupported", async () => {
+    const proc = new CodexProcess("linux");
+    const request = vi.spyOn(proc as any, "request")
+      .mockRejectedValueOnce(new Error("unknown variant recency_at"))
+      .mockResolvedValue({ data: [{ updatedAt: 5, recencyAt: null }] });
+    expect((await proc.listThreads()).data[0].recencyAt).toBeUndefined();
+    await proc.listThreads({ cursor: "next" });
+    expect(request.mock.calls.map(([, args]) => args.sortKey))
+      .toEqual(["recency_at", "updated_at", "updated_at"]);
+  });
+});

@@ -5,6 +5,18 @@ import {
   parseClientMessage,
 } from "./parser.js";
 
+it.each(["start", "resume_session"])("requires explicit workspace network opt-in for %s", (type) => {
+  const parse = (workspaceNetworkOptIn?: unknown, networkAccessEnabled = true) =>
+    parseClientMessage(JSON.stringify({
+      type, projectPath: "/tmp/project", sessionId: "thread", provider: "codex",
+      networkAccessEnabled, workspaceNetworkOptIn,
+    }));
+  expect(parse()).not.toHaveProperty("networkAccessEnabled");
+  expect(parse(true)).toMatchObject({ networkAccessEnabled: true });
+  expect(parse(undefined, false)).toMatchObject({ networkAccessEnabled: false });
+  expect(parse("true")).toBeNull();
+});
+
 // ---- normalizeToolResultContent ----
 
 describe("normalizeToolResultContent", () => {
@@ -1406,6 +1418,17 @@ describe("parseClientMessage", () => {
   it("parses interrupt message", () => {
     const msg = parseClientMessage('{"type":"interrupt"}');
     expect(msg).toEqual({ type: "interrupt" });
+  });
+
+  it("parses an interrupt target and rejects unknown ones", () => {
+    expect(
+      parseClientMessage('{"type":"interrupt","target":"background_tasks"}'),
+    ).toEqual({ type: "interrupt", target: "background_tasks" });
+    expect(parseClientMessage('{"type":"interrupt","target":"turn"}')).toEqual({
+      type: "interrupt",
+      target: "turn",
+    });
+    expect(parseClientMessage('{"type":"interrupt","target":"all"}')).toBeNull();
   });
 
   it("parses steer_queued_input message", () => {

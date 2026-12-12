@@ -8,6 +8,8 @@ import {
   rmSync,
   statSync,
   utimesSync,
+  readFileSync,
+  existsSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -30,6 +32,18 @@ import {
   getClaudeSessionName,
 } from "./sessions-index.js";
 import { buildAutoRenamePrompt } from "./auto-rename.js";
+
+
+/** Index entries count only when their transcript exists; create empty ones. */
+function touchIndexedTranscripts(projectDir: string): void {
+  const index = JSON.parse(
+    readFileSync(join(projectDir, "sessions-index.json"), "utf-8"),
+  ) as { entries: Array<{ sessionId: string; fullPath?: string }> };
+  for (const entry of index.entries) {
+    const path = entry.fullPath ?? join(projectDir, `${entry.sessionId}.jsonl`);
+    if (!existsSync(path)) writeFileSync(path, "");
+  }
+}
 
 describe("pathToSlug", () => {
   it("converts a path to Claude directory slug", () => {
@@ -58,6 +72,24 @@ describe("pathToSlug", () => {
 });
 
 describe("codexThreadToSessionHistory", () => {
+  it("restores paginated item timestamps, activities and async questions", () => {
+    const history = codexThreadToSessionHistory({ turns: [{
+      startedAt: 1, completedAt: 10,
+      items: [
+        { type: "userMessage", startedAtMs: 1500, content: [{ type: "text", text: "hi" }] },
+        { type: "agentMessage", completedAtMs: 2001, text: "", questions: [{ title: "Why?", options: null }] },
+        { type: "sleep", id: "s", durationMs: 1234 },
+        { type: "imageView", id: "i", path: "/tmp/image.png" },
+      ],
+    }] });
+    expect(history[0].timestamp).toBe("1970-01-01T00:00:01.500Z");
+    expect(history[1]).toMatchObject({
+      timestamp: "1970-01-01T00:00:02.001Z", content: [{ text: "Why?" }],
+    });
+    expect(history[2].content).toMatchObject([{ name: "Sleep", input: { durationMs: 1234 } }]);
+    expect(history[4].content).toMatchObject([{ name: "ViewImage", input: { path: "/tmp/image.png" } }]);
+  });
+
   it("keeps context compaction items as markers", () => {
     const history = codexThreadToSessionHistory({
       turns: [
@@ -2718,6 +2750,7 @@ describe("claude namedOnly optimization", () => {
       }),
     );
 
+    touchIndexedTranscripts(projectDir);
     const result = await getAllRecentSessions({
       provider: "claude",
       namedOnly: true,
@@ -2765,6 +2798,7 @@ describe("claude namedOnly optimization", () => {
       }),
     );
 
+    touchIndexedTranscripts(projectDir);
     const result = await getAllRecentSessions({
       provider: "claude",
       sessionId: "target-s2",
@@ -2815,6 +2849,7 @@ describe("claude namedOnly optimization", () => {
       }),
     );
 
+    touchIndexedTranscripts(projectDir);
     const result = await getAllRecentSessions({
       provider: "claude",
       limit: 200,
@@ -4141,6 +4176,7 @@ describe("pinned recent sessions", () => {
         })),
       }),
     );
+    touchIndexedTranscripts(projectDir);
   }
 
   it("returns a pinned Claude session beyond the first page", async () => {

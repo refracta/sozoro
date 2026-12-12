@@ -2,6 +2,48 @@
 
 All notable changes to `sozoro-bridge` (formerly `@ccpocket/bridge`) will be documented in this file.
 
+## [1.141.0] - 2026-12-12
+
+### Added
+
+- Let clients stop a Claude turn and background tasks independently. Older clients retain the previous behavior.
+- Include temporary and Antigravity artifact directories in the default read-only folders.
+
+### Changed
+
+- Update the Claude Agent SDK to 0.3.341.
+- Keep command descriptions on the latest Claude initialization in history to reduce duplicate data.
+
+### Fixed
+
+- Apply only the SDK's suggested rules for Always Allow and support switching a running session to bypass permissions.
+- Resume the same conversation outside plan mode after Accept & Clear. Preserve fallback model, turn limits and budget limits across restarts.
+- Report API failures correctly, attribute costs to the right turn after errors or resumes, and avoid holding input for API key rate limits or requests served through overage.
+- Preserve steered prompts and escaped titles in history, recover names and activity from long transcripts, and remove entries for deleted transcripts.
+
+## [1.140.1] - 2026-12-12
+
+### Fixed
+
+- Use Codex thread recency for recent session timestamps and ordering so resuming a conversation without sending a message no longer moves it to the top on supported app-servers.
+
+## [1.140.0] - 2026-12-12
+
+### Added
+
+- Show Codex asynchronous questions and choices, subagent activity, sleep and image-view events in live conversations and restored history.
+
+### Fixed
+
+- Apply web search and workspace network preferences through app-server thread configuration. Older clients no longer implicitly grant network access, and a running thread that retains network access after it was disabled is rejected.
+- Use individual item timestamps when restoring paginated Codex history and normalize unsupported reasoning levels for GPT-6.3 Astra.
+
+## [1.139.1] - 2026-12-12
+
+### Fixed
+
+- Codex sessions could disconnect at startup when the remote plugin catalog exceeded the Bridge's 64 Mi-character response limit. Plugin completion now queries only local marketplaces.
+
 ## [1.139.0] - 2026-12-12
 
 ### Added

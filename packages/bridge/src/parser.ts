@@ -292,6 +292,8 @@ export type ClientMessage =
       modelReasoningEffort?: string;
       serviceTier?: string;
       networkAccessEnabled?: boolean;
+      /** Wire-only consent marker consumed by parseClientMessage. */
+      workspaceNetworkOptIn?: boolean;
       webSearchMode?: string;
       additionalWritableRoots?: string[];
       projectId?: string;
@@ -530,6 +532,8 @@ export type ClientMessage =
       modelReasoningEffort?: string;
       serviceTier?: string;
       networkAccessEnabled?: boolean;
+      /** Wire-only consent marker consumed by parseClientMessage. */
+      workspaceNetworkOptIn?: boolean;
       webSearchMode?: string;
       additionalWritableRoots?: string[];
       projectId?: string;
@@ -664,6 +668,12 @@ export type ClientMessage =
        * Bridges ignore the field and perform a plain interrupt.
        */
       retract?: boolean;
+      /**
+       * What Stop is aimed at. "turn" never stops Claude background tasks;
+       * "background_tasks" stops them even while a turn runs. Absent: the
+       * Bridge decides from the turn state (old apps).
+       */
+      target?: "turn" | "background_tasks";
     }
   | {
       /** Rewind to just before a user message and resend it edited. */
@@ -2118,6 +2128,7 @@ function hasValidSessionOptions(msg: Record<string, unknown>): boolean {
     isOptionalNonEmptyString(msg.modelReasoningEffort) &&
     isOptionalNonEmptyString(msg.serviceTier) &&
     isOptionalBoolean(msg.networkAccessEnabled) &&
+    isOptionalBoolean(msg.workspaceNetworkOptIn) &&
     isOptionalEnum(msg.permissionMode, PERMISSION_MODES) &&
     isOptionalEnum(msg.executionMode, EXECUTION_MODES) &&
     isOptionalEnum(msg.approvalPolicy, APPROVAL_POLICIES) &&
@@ -3006,6 +3017,12 @@ export function parseClientMessage(data: string): ClientMessage | null {
       case "interrupt":
         if (msg.retract !== undefined && typeof msg.retract !== "boolean")
           return null;
+        if (
+          msg.target !== undefined &&
+          msg.target !== "turn" &&
+          msg.target !== "background_tasks"
+        )
+          return null;
         break;
       case "edit_message":
         if (typeof msg.sessionId !== "string") return null;
@@ -3591,6 +3608,14 @@ export function parseClientMessage(data: string): ClientMessage | null {
         return null;
     }
 
+    // Older clients always sent true by default. Never convert that into
+    // a new workspace network grant on upgrade.
+    if (msg.type === "start" || msg.type === "resume_session") {
+      if (msg.networkAccessEnabled === true && msg.workspaceNetworkOptIn !== true) {
+        delete msg.networkAccessEnabled;
+      }
+      delete msg.workspaceNetworkOptIn;
+    }
     return msg as unknown as ClientMessage;
   } catch {
     return null;

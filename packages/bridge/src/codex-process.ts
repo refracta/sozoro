@@ -20,7 +20,7 @@ import {
   type CodexTransport,
 } from "./codex-transport.js";
 import type { SessionEnvResolver } from "./session-shell-env.js";
-import { compactCodexHistoryItem, codexUserDisplayText, codexVoiceSegment } from "./codex-history.js";
+import { codexActivity, codexAgentMessageText, codexUserDisplayText, codexVoiceSegment, compactCodexHistoryItem } from "./codex-history.js";
 import { codexThreadToSessionHistory } from "./sessions-index.js";
 import { codexCliJoinTarget } from "./codex-app-server-config.js";
 import {
@@ -148,6 +148,7 @@ export interface CodexThreadSummary {
   preview: string;
   createdAt: number;
   updatedAt: number;
+  recencyAt?: number;
   cwd: string;
   agentNickname: string | null;
   agentRole: string | null;
@@ -791,6 +792,9 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
           if (!item || !turn) {
             throw new Error("Codex history changed while reading; retry opening the session");
           }
+          for (const key of ["startedAtMs", "completedAtMs"]) {
+            if (typeof entry?.[key] === "number") item[key] = entry[key];
+          }
           const compacted = compactCodexHistoryItem(item);
           retainedChars += compacted.chars;
           this.checkHistorySize(retainedChars);
@@ -1063,18 +1067,21 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     return false;
   }
 
+  private threadSortKey = "recency_at";
+
   async listThreads(
     params: {
       limit?: number;
       cursor?: string | null;
+      byUpdate?: boolean;
       cwd?: string;
       searchTerm?: string;
       modelProviders?: string[];
       sourceKinds?: CodexThreadSourceKind[];
     } = {},
   ): Promise<{ data: CodexThreadSummary[]; nextCursor: string | null }> {
-    const result = (await this.request("thread/list", {
-      sortKey: "updated_at",
+    const list = (sortKey: string) => this.request("thread/list", {
+      sortKey,
       archived: false,
       ...(params.limit != null ? { limit: params.limit } : {}),
       ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
@@ -1086,7 +1093,16 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
         : {}),
       ...(params.cwd ? { cwd: params.cwd } : {}),
       ...(params.searchTerm ? { searchTerm: params.searchTerm } : {}),
-    })) as { data?: unknown[]; nextCursor?: unknown };
+    });
+    const sortKey = params.byUpdate ? "updated_at" : this.threadSortKey;
+    const result = await list(sortKey).catch((error: unknown) => {
+      // Older app-servers reject the new enum variant. Keep the same sort
+      // on subsequent pages so the cursor stays valid.
+      if (params.cursor || sortKey !== "recency_at" ||
+          !/recency_at|invalid (request|params|parameters)|-32602/i.test(String(error))) throw error;
+      this.threadSortKey = "updated_at";
+      return list(this.threadSortKey);
+    }) as { data?: unknown[]; nextCursor?: unknown };
 
     const data = Array.isArray(result.data)
       ? result.data.map((entry) => toCodexThreadSummary(entry))
@@ -2211,8 +2227,8 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
 
       const threadParams: Record<string, unknown> = {
         cwd: projectPath,
-        experimentalRawEvents: false,
-        persistExtendedHistory: true,
+        ...(options?.threadId ? {} : { experimentalRawEvents: false }),
+        persistExtendedHistory: true, // Older servers only.
       };
       if (requestedApprovalPolicy) {
         threadParams.approvalPolicy = requestedApprovalPolicy;
@@ -2257,18 +2273,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
         // not the top-level thread/start payload.
         threadConfig.model_reasoning_effort = requestedReasoningEffort;
       }
-      if (
-        options?.networkAccessEnabled !== undefined &&
-        threadParams.permissions === undefined
-      ) {
-        threadParams.sandboxPolicy = {
-          type: normalizeSandboxMode(options?.sandboxMode ?? "workspace-write"),
-          networkAccess: options.networkAccessEnabled,
-        };
-      }
-      if (options?.webSearchMode) {
-        threadParams.webSearchMode = options.webSearchMode;
-      }
+      if (options?.webSearchMode) threadConfig.web_search = options.webSearchMode;
 
       const method = options?.threadId ? "thread/resume" : "thread/start";
       this.sessionTools = options?.sessionTools ?? null;
@@ -2276,7 +2281,6 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
         threadParams.threadId = options.threadId;
         threadParams.excludeTurns = true;
       } else {
-        threadParams.experimentalRawEvents = false;
         // Dynamic tools are fixed when the thread is created: Codex keeps
         // them across resumes and ignores them on thread/resume.
         if (options?.sessionTools) {
@@ -2290,7 +2294,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
           );
         }
       }
-      threadParams.persistExtendedHistory = true;
+
       if (options?.profile) {
         threadConfig.profile = options.profile;
       }
@@ -2298,9 +2302,15 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
         projectPath,
         options?.additionalWritableRoots,
       );
-      if (writableRoots) {
+      // thread/start and thread/resume ignore top-level sandboxPolicy.
+      const networkAccess =
+        requestedSandboxMode === "workspace-write" &&
+        effectiveCodexPermissionsMode !== "custom" && !options?.profile
+          ? options?.networkAccessEnabled : undefined;
+      if (writableRoots || networkAccess !== undefined) {
         threadConfig.sandbox_workspace_write = {
-          writable_roots: writableRoots,
+          ...(writableRoots ? { writable_roots: writableRoots } : {}),
+          ...(networkAccess !== undefined ? { network_access: networkAccess } : {}),
         };
       }
       if (Object.keys(threadConfig).length > 0) {
@@ -2327,6 +2337,13 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       }
       const resolvedSettings =
         extractResolvedSettingsFromThreadResponse(response);
+      // Rejoining a running thread can preserve its previous sandbox.
+      if (networkAccess === false && (
+        resolvedSettings.networkAccessEnabled === true ||
+        resolvedSettings.sandboxMode === "danger-full-access"
+      )) {
+        throw new Error("Codex retained network access despite the workspace restriction. Start a new thread or close the running thread before resuming.");
+      }
       const activeApprovalPolicy =
         resolvedSettings.approvalPolicy ?? requestedApprovalPolicy;
       const resolvedApprovalsReviewer = autoReviewDisabled
@@ -3967,6 +3984,23 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
     const itemId = typeof item.id === "string" ? item.id : randomUUID();
     const itemType = normalizeItemType(item.type);
 
+    // Activity records can arrive as a single completed event.
+    const activity = codexActivity(item);
+    if (activity) {
+      this.emitMessage({
+        type: "assistant",
+        message: {
+          id: itemId, role: "assistant", model: this.getMessageModel(),
+          content: [{ type: "tool_use", id: itemId, name: activity.name, input: activity.input }],
+        },
+      });
+      this.emitMessage({
+        type: "tool_result", toolUseId: itemId,
+        toolName: activity.name, content: activity.content,
+      });
+      return;
+    }
+
     switch (itemType) {
       case "contextcompaction": {
         this.emitMessage({
@@ -3982,7 +4016,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
       }
 
       case "agentmessage": {
-        const completedText = extractAgentText(item);
+        const completedText = extractAgentBody(item);
         const hasCompletedText = completedText?.trim().length > 0;
         const directPendingText = this.pendingAgentTextByItemId.get(itemId);
         const unknownPendingText =
@@ -4001,7 +4035,7 @@ export class CodexProcess extends EventEmitter<CodexProcessEvents> {
         const pendingText = usedUnknownPendingText
           ? (unknownPendingText ?? "")
           : (directPendingText ?? "");
-        const text = hasCompletedText ? completedText : pendingText;
+        const text = codexAgentMessageText(item, hasCompletedText ? completedText : pendingText);
         this.pendingAgentTextByItemId.delete(itemId);
         if (usedUnknownPendingText || matchedUnknownPendingText) {
           this.pendingAgentTextByItemId.delete(UNKNOWN_AGENT_ITEM_ID);
@@ -4933,7 +4967,7 @@ export function normalizeCodexReasoningEffortForModel(
   value: CodexStartOptions["modelReasoningEffort"],
 ): CodexStartOptions["modelReasoningEffort"] {
   if (
-    sanitizeCodexModel(model) === "gpt-6-astra" &&
+    ["gpt-6-astra", "gpt-6.3-astra"].includes(sanitizeCodexModel(model) ?? "") &&
     (value === "none" || value === "minimal")
   ) {
     return "low";
@@ -5374,6 +5408,7 @@ function toCodexThreadSummary(entry: unknown): CodexThreadSummary {
     preview: typeof record.preview === "string" ? record.preview : "",
     createdAt: numberOrUndefined(record.createdAt) ?? 0,
     updatedAt: numberOrUndefined(record.updatedAt) ?? 0,
+    recencyAt: numberOrUndefined(record.recencyAt),
     cwd: typeof record.cwd === "string" ? record.cwd : "",
     agentNickname: stringOrNull(record.agentNickname),
     agentRole: stringOrNull(record.agentRole),
@@ -5412,6 +5447,10 @@ function formatFileChangesWithDiff(changes: unknown): string {
 }
 
 function extractAgentText(item: Record<string, unknown>): string {
+  return codexAgentMessageText(item, extractAgentBody(item));
+}
+
+function extractAgentBody(item: Record<string, unknown>): string {
   if (typeof item.text === "string") return item.text;
 
   const parts = item.content;

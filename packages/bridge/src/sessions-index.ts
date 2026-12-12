@@ -1,4 +1,4 @@
-import { codexUserDisplayText, codexVoiceSegment, isCodexVoiceUuid, isRealtimeTailFlush } from "./codex-history.js";
+import { codexActivity, codexAgentMessageText, codexUserDisplayText, codexVoiceSegment, isCodexVoiceUuid, isRealtimeTailFlush } from "./codex-history.js";
 import {
   cleanClaudeCompactSummary,
   normalizeClaudeCompactMetadata,
@@ -10,6 +10,7 @@ import {
   writeFile,
   appendFile,
   stat,
+  access,
   open,
   type FileHandle,
 } from "node:fs/promises";
@@ -88,6 +89,7 @@ interface RawSessionEntry {
 }
 
 export interface GetRecentSessionsOptions {
+  applyCodexRecency?: (entries: SessionIndexEntry[]) => Promise<void>;
   limit?: number;       // default 20
   offset?: number;      // default 0
   projectPath?: string; // filter by project
@@ -449,7 +451,23 @@ const RE_CWD = /"cwd"\s*:\s*"((?:\\.|[^"\\])+)"/;
 const RE_IS_SIDECHAIN = /"isSidechain"\s*:\s*true/;
 const RE_PERMISSION_MODE = /"permissionMode"\s*:\s*"([^"]+)"/;
 const RE_TYPE_CUSTOM_TITLE = /"type"\s*:\s*"custom-title"/;
-const RE_CUSTOM_TITLE = /"customTitle"\s*:\s*"([^"]*)"/;
+const RE_CUSTOM_TITLE = /"customTitle"\s*:\s*("(?:\\.|[^"\\])*")/;
+
+/**
+ * The customTitle of a custom-title line, JSON-decoded so quotes,
+ * backslashes and escapes survive. Undefined when the line has none or it
+ * cannot be decoded ("" is a cleared title).
+ */
+function decodeClaudeCustomTitle(line: string): string | undefined {
+  const match = line.match(RE_CUSTOM_TITLE);
+  if (!match) return undefined;
+  try {
+    const value = JSON.parse(match[1]) as unknown;
+    return typeof value === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const RE_TYPE_AI_TITLE = /"type"\s*:\s*"ai-title"/;
 const RE_AI_TITLE = /"aiTitle"\s*:\s*("(?:\\.|[^"\\])*")/;
 const RE_CODEX_PARTIAL_TIMESTAMP = /"timestamp"\s*:\s*"([^"]+)"/;
@@ -593,6 +611,10 @@ interface ParsedClaudeChunks {
   customTitle: string | undefined;
   /** Claude's own title for the session, when the head or tail holds one. */
   aiTitle: string | undefined;
+  /** The separate tail had a custom-title line (set only when a tail was given). */
+  tailCustomTitleFound?: boolean;
+  /** The separate tail had a timestamped message row. */
+  tailTimestampFound?: boolean;
 }
 
 function parseFromChunks(
@@ -615,6 +637,15 @@ function parseFromChunks(
   let headFoundProjectPath = false;
   let headFoundGitBranch = false;
   let isInternalAutoRename = false;
+  // undefined = no custom-title line seen yet; "" = the title was cleared.
+  // Tracking the two separately keeps an older non-empty title from
+  // resurrecting a title the user cleared at the end of the transcript.
+  let tailCustomTitle: string | undefined;
+  // The newest timestamp is found at the first timestamped message in
+  // reverse. Keep scanning past it for a title line: a cleared title can sit
+  // before the last message in the tail, and stopping early would let an
+  // older head title survive a title the user cleared.
+  let tailTimestampFound = false;
   // Claude repeats its title through the transcript; the newest one wins.
   const aiTitle =
     (tail ? extractClaudeAiTitleFromText(tail) : undefined) ??
@@ -627,8 +658,8 @@ function parseFromChunks(
 
     // Extract custom-title entries. Claude treats these as last-wins metadata.
     if (RE_TYPE_CUSTOM_TITLE.test(line)) {
-      const ctMatch = line.match(RE_CUSTOM_TITLE);
-      if (ctMatch) customTitle = ctMatch[1];
+      const title = decodeClaudeCustomTitle(line);
+      if (title !== undefined) customTitle = title;
       continue;
     }
 
@@ -695,6 +726,7 @@ function parseFromChunks(
       headFoundGitBranch,
       customTitle,
       aiTitle,
+      ...(tail ? { tailCustomTitleFound: tailCustomTitle !== undefined, tailTimestampFound } : {}),
     };
   }
 
@@ -704,23 +736,14 @@ function parseFromChunks(
 
     // Find last timestamp and last user prompt from tail (scan in reverse)
     let lastUserLine: string | null = null;
-    // undefined = no custom-title line seen yet; "" = the title was cleared.
-    // Tracking the two separately keeps an older non-empty title from
-    // resurrecting a title the user cleared at the end of the transcript.
-    let tailCustomTitle: string | undefined;
-    // The newest timestamp is found at the first timestamped message in
-    // reverse. Keep scanning past it for a title line: a cleared title can sit
-    // before the last message in the tail, and stopping early would let an
-    // older head title survive a title the user cleared.
-    let tailTimestampFound = false;
     for (let i = tailLines.length - 1; i >= 0; i--) {
       const line = tailLines[i];
       if (!line.trim()) continue;
 
       if (RE_TYPE_CUSTOM_TITLE.test(line)) {
-        const ctMatch = line.match(RE_CUSTOM_TITLE);
-        if (ctMatch && tailCustomTitle === undefined) {
-          tailCustomTitle = ctMatch[1];
+        const title = decodeClaudeCustomTitle(line);
+        if (title !== undefined && tailCustomTitle === undefined) {
+          tailCustomTitle = title;
           customTitle = tailCustomTitle;
         }
       } else {
@@ -795,6 +818,7 @@ function parseFromChunks(
       headFoundGitBranch,
       customTitle,
       aiTitle,
+      ...(tail ? { tailCustomTitleFound: tailCustomTitle !== undefined, tailTimestampFound } : {}),
     };
   }
 
@@ -806,6 +830,7 @@ function parseFromChunks(
       headFoundGitBranch,
       customTitle,
       aiTitle,
+      ...(tail ? { tailCustomTitleFound: tailCustomTitle !== undefined, tailTimestampFound } : {}),
     };
   }
 
@@ -829,6 +854,7 @@ function parseFromChunks(
     headFoundGitBranch,
     customTitle,
     aiTitle,
+    ...(tail ? { tailCustomTitleFound: tailCustomTitle !== undefined, tailTimestampFound } : {}),
   };
 }
 
@@ -875,13 +901,35 @@ async function parseClaudeJsonlChunksFast(
     const cleanTail = firstNewline >= 0 ? tailRaw.slice(firstNewline + 1) : "";
 
     parsedChunks = parseFromChunks(sessionId, headStr, cleanTail);
-    // Claude's title is usually further from the end than TAIL_BYTES. Look
-    // for it only when the session has no name yet.
-    if (parsedChunks.entry && !parsedChunks.entry.name) {
-      const aiTitle = await findClaudeAiTitleInTail(fh, fileSize, TAIL_BYTES * 2);
-      if (aiTitle) {
-        parsedChunks.aiTitle = aiTitle;
-        parsedChunks.entry.name = aiTitle;
+    const entry = parsedChunks.entry;
+    // Large rows can push the newest custom title, Claude's own title and
+    // the last message row out of the 8KB tail. Read a wider tail once when
+    // any of them is missing.
+    if (
+      entry
+      && (
+        !parsedChunks.tailCustomTitleFound
+        || !parsedChunks.tailTimestampFound
+        || !entry.name
+      )
+    ) {
+      const wideTail = await readClaudeWideTail(fh, fileSize);
+      if (!parsedChunks.tailCustomTitleFound) {
+        const customTitle = extractClaudeCustomTitleFromText(wideTail);
+        // A title in the wide tail is newer than any title in the head.
+        if (customTitle !== undefined) parsedChunks.customTitle = customTitle;
+      }
+      if (!parsedChunks.tailTimestampFound) {
+        const modified = newestClaudeTimestampInText(wideTail);
+        if (modified && modified > entry.modified) entry.modified = modified;
+      }
+      parsedChunks.aiTitle =
+        extractClaudeAiTitleFromText(wideTail) ?? parsedChunks.aiTitle;
+      const name = parsedChunks.customTitle || parsedChunks.aiTitle;
+      if (name) {
+        entry.name = name;
+      } else {
+        delete entry.name;
       }
     }
   } finally {
@@ -938,8 +986,30 @@ async function parseClaudeJsonlFileFast(
   return chunks?.entry ?? null;
 }
 
-async function hydrateClaudeIndexedEntry(
+/**
+ * The transcript an index entry points at: fullPath, else the copy in the
+ * project directory (fullPath goes stale when a project moves). null when
+ * neither exists, so the entry has nothing to open.
+ */
+async function resolveClaudeIndexedTranscript(
   dirPath: string,
+  entry: RawSessionEntry,
+): Promise<string | null> {
+  const candidates = [
+    ...(entry.fullPath ? [entry.fullPath] : []),
+    join(dirPath, `${entry.sessionId}.jsonl`),
+  ];
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      return candidate;
+    } catch { /* try the next one */ }
+  }
+  return null;
+}
+
+async function hydrateClaudeIndexedEntry(
+  transcriptPath: string,
   entry: RawSessionEntry,
 ): Promise<SessionIndexEntry | null> {
   if (isAutoRenamePromptText(entry.firstPrompt ?? "")) return null;
@@ -970,8 +1040,7 @@ async function hydrateClaudeIndexedEntry(
 
   if (!needsJsonlRepair) return base;
 
-  const fallbackPath = entry.fullPath || join(dirPath, `${entry.sessionId}.jsonl`);
-  const parsedChunks = await parseClaudeJsonlChunksFast(entry.sessionId, fallbackPath);
+  const parsedChunks = await parseClaudeJsonlChunksFast(entry.sessionId, transcriptPath);
   if (!parsedChunks?.entry) return base;
   const parsed = parsedChunks.entry;
   if (isAutoRenamePromptText(parsed.firstPrompt)) return null;
@@ -1303,20 +1372,23 @@ export async function getAllRecentSessions(
             // does not read the same transcript again.
             indexedIds.add(entry.sessionId);
 
+            // The index outlives deleted transcripts; such entries cannot
+            // be opened or resumed.
+            const transcriptPath = await resolveClaudeIndexedTranscript(dirPath, entry);
+            if (!transcriptPath) continue;
+
             let name: string | undefined;
             if (includeOnlyNamedClaude) {
               // Sozoro/SDK renames only append a JSONL custom-title line, so
               // the index customTitle alone misses renamed sessions.
-              const jsonlTitle = await getClaudeJsonlCustomTitle(
-                entry.fullPath || join(dirPath, `${entry.sessionId}.jsonl`),
-              );
+              const jsonlTitle = await getClaudeJsonlCustomTitle(transcriptPath);
               // Only an absent JSONL title falls back to the index. A cleared
               // title ("") must not resurrect a stale index customTitle.
               name = jsonlTitle !== undefined ? jsonlTitle : entry.customTitle;
               if (!name) continue;
             }
 
-            const hydrated = await hydrateClaudeIndexedEntry(dirPath, entry);
+            const hydrated = await hydrateClaudeIndexedEntry(transcriptPath, entry);
             if (hydrated) {
               // fullPath can be stale (moved projects); keep the directory
               // copy too. Missing files are a no-match for content search.
@@ -1446,6 +1518,11 @@ export async function getAllRecentSessions(
     }
   }
   entries.push(...seen.values());
+  // Preserve segment ordering during deduplication, then apply official
+  // thread times before date filters, sorting and pagination.
+  if (options.applyCodexRecency && codexEntries.length) {
+    await options.applyCodexRecency(entries.filter((e) => e.provider === "codex"));
+  }
 
   const groupStartedAt = process.hrtime.bigint();
   await groupEntriesByRepository(entries);
@@ -2089,8 +2166,8 @@ function extractClaudeCustomTitleFromText(text: string): string | undefined {
   let customTitle: string | undefined;
   for (const line of text.split("\n")) {
     if (!RE_TYPE_CUSTOM_TITLE.test(line)) continue;
-    const match = line.match(RE_CUSTOM_TITLE);
-    if (match) customTitle = match[1];
+    const title = decodeClaudeCustomTitle(line);
+    if (title !== undefined) customTitle = title;
   }
   return customTitle;
 }
@@ -2117,6 +2194,40 @@ function extractClaudeAiTitleFromText(text: string): string | undefined {
 
 /** Largest tail read when looking for Claude's own title. */
 const AI_TITLE_MAX_TAIL = 131072; // 128KB
+
+/**
+ * Read up to AI_TITLE_MAX_TAIL from the end of a transcript, dropping the
+ * first partial line when the read does not reach the start of the file.
+ */
+async function readClaudeWideTail(fh: FileHandle, fileSize: number): Promise<string> {
+  const readSize = Math.min(fileSize, AI_TITLE_MAX_TAIL);
+  const buf = Buffer.alloc(readSize);
+  await fh.read(buf, 0, readSize, fileSize - readSize);
+  const raw = buf.toString("utf-8");
+  if (readSize >= fileSize) return raw;
+  const firstNewline = raw.indexOf("\n");
+  return firstNewline >= 0 ? raw.slice(firstNewline + 1) : "";
+}
+
+/**
+ * The newest activity time in [text]: the timestamp of the last user or
+ * assistant row, else the newest timestamp of any row.
+ */
+function newestClaudeTimestampInText(text: string): string | undefined {
+  const lines = text.split("\n");
+  let newestAny: string | undefined;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const tsMatch = line.match(RE_TIMESTAMP);
+    if (!tsMatch) continue;
+    if (RE_TYPE_USER.test(line) || RE_TYPE_ASSISTANT.test(line)) {
+      return tsMatch[1];
+    }
+    if (!newestAny || tsMatch[1] > newestAny) newestAny = tsMatch[1];
+  }
+  return newestAny;
+}
 
 /**
  * Find Claude's own title near the end of a transcript. Claude repeats the
@@ -2186,7 +2297,11 @@ async function getClaudeJsonlCustomTitle(filePath: string): Promise<string | und
     // Custom titles are last-wins: a cleared title in the tail overrides a
     // title written near the start of the transcript. Return the value as-is
     // so callers can tell a cleared title ("") from an absent one (undefined).
-    return extractClaudeCustomTitleFromText(cleanTail) ?? headTitle;
+    const tailTitle = extractClaudeCustomTitleFromText(cleanTail);
+    if (tailTitle !== undefined) return tailTitle;
+    // Large rows can push the newest title out of the 8KB tail.
+    return extractClaudeCustomTitleFromText(await readClaudeWideTail(fh, fileSize))
+      ?? headTitle;
   } finally {
     await fh.close();
   }
@@ -2932,6 +3047,11 @@ export function isCodexUserTurnUuid(uuid: string | undefined): uuid is string {
   return typeof uuid === "string" && /^codex:user-turn:\d+$/.test(uuid);
 }
 
+function millisecondsToIsoTimestamp(value: unknown): string | undefined {
+  if (typeof value !== "number") return undefined;
+  return new Date(value).toJSON() ?? undefined;
+}
+
 function numberToIsoTimestamp(value: unknown): string | undefined {
   return typeof value === "number" && Number.isFinite(value)
     ? new Date(value * 1000).toISOString()
@@ -3069,7 +3189,15 @@ export function codexThreadToSessionHistory(
       if (!item || typeof item.type !== "string") continue;
       const rawItemId = stringValue(item.id);
       const itemId = rawItemId ?? `codex-item-${messages.length}`;
-      const itemTimestamp = turnCompletedAt ?? turnStartedAt;
+      const itemStartedAt = millisecondsToIsoTimestamp(item.startedAtMs);
+      const itemTimestamp = millisecondsToIsoTimestamp(item.completedAtMs)
+        ?? itemStartedAt ?? turnCompletedAt ?? turnStartedAt;
+      const activity = codexActivity(item);
+      if (activity) {
+        appendToolUseMessage(messages, itemId, activity.name, activity.input);
+        appendCodexOfficialToolResult(messages, itemId, activity.name, activity.content, itemTimestamp);
+        continue;
+      }
 
       switch (item.type) {
         case "transcriptSegment": {
@@ -3097,7 +3225,7 @@ export function codexThreadToSessionHistory(
             ...(imageCount > 0 ? { imageCount } : {}),
             ...(imagePaths.length > 0 ? { imagePaths } : {}),
             ...(imageBase64.length > 0 ? { imageBase64 } : {}),
-            ...(turnStartedAt ? { timestamp: turnStartedAt } : {}),
+            ...((itemStartedAt ?? turnStartedAt) ? { timestamp: itemStartedAt ?? turnStartedAt } : {}),
           });
           break;
         }
@@ -3106,7 +3234,7 @@ export function codexThreadToSessionHistory(
           appendTextMessage(
             messages,
             "assistant",
-            stringValue(item.text) ?? "",
+            codexAgentMessageText(item, stringValue(item.text) ?? ""),
             itemTimestamp,
             itemId,
           );
@@ -3897,6 +4025,39 @@ function attachClaudeCompactionSummary(
   if (summary) last.compaction = { ...last.compaction, summary };
 }
 
+/**
+ * Claude Code records a prompt delivered while a turn runs (Sozoro's steer,
+ * priority "next") as an `attachment` row of type `queued_command`, not as a
+ * `user` row. Returns it as the user entry the SDK's getSessionMessages()
+ * reports (uuid = source_uuid), or null for anything that is not a prompt
+ * from the user (task notifications, peer messages, other commands).
+ */
+export function claudeQueuedPromptAsUserEntry(
+  entry: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (entry.type !== "attachment" || entry.isSidechain === true) return null;
+  const attachment = entry.attachment;
+  if (!attachment || typeof attachment !== "object") return null;
+  const queued = attachment as Record<string, unknown>;
+  if (queued.type !== "queued_command" || queued.commandMode !== "prompt") {
+    return null;
+  }
+  const origin = queued.origin as { kind?: unknown } | undefined;
+  if (origin && typeof origin === "object" && origin.kind !== "human") return null;
+  const prompt = queued.prompt;
+  if (typeof prompt !== "string" && !Array.isArray(prompt)) return null;
+  const uuid = typeof queued.source_uuid === "string"
+    ? queued.source_uuid
+    : entry.uuid;
+  return {
+    type: "user",
+    ...(typeof uuid === "string" ? { uuid } : {}),
+    ...(typeof entry.timestamp === "string" ? { timestamp: entry.timestamp } : {}),
+    ...(queued.isMeta === true ? { isMeta: true } : {}),
+    message: { role: "user", content: prompt },
+  };
+}
+
 export async function getSessionHistory(
   sessionId: string,
 ): Promise<SessionHistoryMessage[]> {
@@ -3927,6 +4088,15 @@ export async function getSessionHistory(
       entry = JSON.parse(line) as Record<string, unknown>;
     } catch {
       continue;
+    }
+
+    if (entry.type === "attachment") {
+      if (typeof entry.uuid === "string" && abandonedBranch?.has(entry.uuid)) {
+        continue;
+      }
+      const queuedPrompt = claudeQueuedPromptAsUserEntry(entry);
+      if (!queuedPrompt) continue;
+      entry = queuedPrompt;
     }
 
     const type = entry.type as string;
@@ -4227,6 +4397,9 @@ async function buildClaudeMessageImageIndex(
       continue;
     }
 
+    if (entry.type === "attachment") {
+      entry = claudeQueuedPromptAsUserEntry(entry) ?? entry;
+    }
     if (entry.type !== "user") continue;
     if (typeof entry.uuid !== "string") continue;
 

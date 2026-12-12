@@ -1,4 +1,8 @@
-import { claudeUsageResetAt, futureResetAt } from "./usage-limit.js";
+import {
+  claudeUsageResetAt,
+  futureResetAt,
+  isHardClaudeUsageRejection,
+} from "./usage-limit.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -12,6 +16,7 @@ import {
   type SDKMessage,
   type SDKAssistantMessageError,
   type PermissionResult,
+  type PermissionUpdate,
   type ModelInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -263,58 +268,6 @@ export async function listAvailableClaudeModels(
   }
 }
 
-/**
- * Parse a permission rule in ToolName(ruleContent) format.
- * Matches the CLI's internal pzT() function: /^([^(]+)\(([^)]+)\)$/
- */
-export function parseRule(rule: string): { toolName: string; ruleContent?: string } {
-  const match = rule.match(/^([^(]+)\(([^)]+)\)$/);
-  if (!match || !match[1] || !match[2]) return { toolName: rule };
-  return { toolName: match[1], ruleContent: match[2] };
-}
-
-/**
- * Check if a tool invocation matches any session allow rule.
- */
-export function matchesSessionRule(
-  toolName: string,
-  input: Record<string, unknown>,
-  rules: Set<string>,
-): boolean {
-  for (const rule of rules) {
-    const parsed = parseRule(rule);
-    if (parsed.toolName !== toolName) continue;
-
-    // No ruleContent -> matches any invocation of this tool
-    if (!parsed.ruleContent) return true;
-
-    // Bash: prefix matching with ":*" suffix
-    if (toolName === "Bash" && typeof input.command === "string") {
-      if (parsed.ruleContent.endsWith(":*")) {
-        const prefix = parsed.ruleContent.slice(0, -2);
-        const firstWord = (input.command as string).trim().split(/\s+/)[0] ?? "";
-        if (firstWord === prefix) return true;
-      } else {
-        if (input.command === parsed.ruleContent) return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * Build a session allow rule string from a tool name and input.
- * Bash: uses first word as prefix (e.g., "Bash(npm:*)")
- * Others: tool name only (e.g., "Edit")
- */
-export function buildSessionRule(toolName: string, input: Record<string, unknown>): string {
-  if (toolName === "Bash" && typeof input.command === "string") {
-    const firstWord = (input.command as string).trim().split(/\s+/)[0] ?? "";
-    if (firstWord) return `${toolName}(${firstWord}:*)`;
-  }
-  return toolName;
-}
-
 export function buildAskUserAnswers(
   input: Record<string, unknown>,
   result: string,
@@ -416,6 +369,9 @@ export function resolvePermissionMode(
 ): PermissionMode | undefined {
   return requested ?? current;
 }
+
+/** Start-only limits that cannot change while the session runs. */
+export type StartLimits = Pick<StartOptions, "fallbackModel" | "maxTurns" | "maxBudgetUsd">;
 
 export interface StartOptions {
   sessionId?: string;
@@ -583,6 +539,24 @@ function claudeAssistantErrorMessage(error: unknown): ServerMessage | null {
     ? CLAUDE_ASSISTANT_ERRORS[error as SDKAssistantMessageError]
     : UNKNOWN_CLAUDE_ASSISTANT_ERROR;
   return { type: "error", ...details };
+}
+
+/** Whether Claude Code accepts allowDangerouslySkipPermissions here. */
+export function canArmBypassPermissions(
+  uid: number | undefined = process.getuid?.(),
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (uid !== 0) return true;
+  return Boolean(env.IS_SANDBOX);
+}
+
+function hasAutoModeUncheckedDenial(result: Record<string, unknown>): boolean {
+  return Array.isArray(result.permission_denials)
+    && result.permission_denials.some((denial) =>
+      Boolean(denial)
+      && typeof denial === "object"
+      && (denial as Record<string, unknown>).auto_mode_unchecked !== undefined
+    );
 }
 
 function isInternalClaudeResultError(error: string): boolean {
@@ -956,6 +930,22 @@ function convertSdkMessages(msg: SDKMessage): ServerMessage[] {
     case "result": {
       const res = msg as Record<string, unknown>;
       const tokenUsage = extractTokenUsage(res.usage);
+      // A turn that ended on an API error comes as success with is_error.
+      // With an action auto mode could not check, result is the real reply.
+      if (res.subtype === "success" && res.is_error === true && !hasAutoModeUncheckedDenial(res)) {
+        return [{
+          type: "result",
+          subtype: "error",
+          error: typeof res.result === "string" && res.result.trim()
+            ? res.result
+            : "Unknown error",
+          cost: res.total_cost_usd as number,
+          duration: res.duration_ms as number,
+          sessionId: msg.session_id,
+          stopReason: res.stop_reason as string | undefined,
+          ...tokenUsage,
+        }];
+      }
       if (res.subtype === "success") {
         return [{
           type: "result",
@@ -1046,11 +1036,57 @@ interface PendingPermission {
   resolve: (result: PermissionResult) => void;
   toolName: string;
   input: Record<string, unknown>;
+  /**
+   * Permission updates sent when the user picks "always allow" for this
+   * session; undefined when that choice must not be offered.
+   */
+  alwaysUpdates?: PermissionUpdate[];
   announcingRequest?: boolean;
   resolutionEventsPending?: ServerMessage[];
 }
 
 // PermissionResult is imported from @anthropic-ai/claude-agent-sdk
+
+/**
+ * Updates to send when the user always-allows a prompt, or undefined when
+ * that choice must not be offered. The SDK's suggestions are the rules the
+ * CLI itself would add; they are kept in the session so nothing is written to
+ * settings files. File edits without suggestions switch to acceptEdits, which
+ * is what Claude Code offers for them.
+ */
+export function alwaysUpdatesFor(
+  toolName: string,
+  options: {
+    suggestions?: PermissionUpdate[];
+    suppressAlwaysAllowRule?: boolean;
+    autoModeUnchecked?: boolean;
+  },
+): PermissionUpdate[] | undefined {
+  if (options.suppressAlwaysAllowRule || options.autoModeUnchecked) return undefined;
+  const suggestions = Array.isArray(options.suggestions) ? options.suggestions : [];
+  if (suggestions.length > 0) {
+    return suggestions.map((update) => ({ ...update, destination: "session" }));
+  }
+  if (isFileEditToolName(toolName)) {
+    return [{ type: "setMode", mode: "acceptEdits", destination: "session" }];
+  }
+  return undefined;
+}
+
+/**
+ * The input shown to clients. When "always allow" is not offered, list the
+ * decisions the app may show; the app already honors availableDecisions.
+ */
+function presentedPermissionInput(pending: PendingPermission): Record<string, unknown> {
+  if (
+    pending.alwaysUpdates
+    || pending.toolName === "AskUserQuestion"
+    || "availableDecisions" in pending.input
+  ) {
+    return { ...pending.input };
+  }
+  return { ...pending.input, availableDecisions: ["accept", "decline"] };
+}
 
 type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
@@ -1096,9 +1132,22 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
   private _sessionId: string | null = null;
   private pendingPermissions = new Map<string, PendingPermission>();
   private _permissionMode: PermissionMode | undefined;
+  private _startLimits: StartLimits = {};
   private permissionModeGeneration = 0;
   private permissionModeUpdates: Promise<void> = Promise.resolve();
   get permissionMode(): PermissionMode | undefined { return this._permissionMode; }
+  private _modeBeforePlan: PermissionMode | undefined;
+  /** The last mode other than plan; what a session returns to after a plan. */
+  /** Limits the session started with; restarts carry them over. */
+  get startLimits(): StartLimits {
+    return { ...this._startLimits };
+  }
+
+  get modeBeforePlan(): PermissionMode | undefined { return this._modeBeforePlan; }
+  private assignPermissionMode(mode: PermissionMode | undefined): void {
+    this._permissionMode = mode;
+    if (mode !== undefined && mode !== "plan") this._modeBeforePlan = mode;
+  }
   private _model: string | undefined;
   get model(): string | undefined { return this._model; }
   private _settings: ClaudeSessionSettings = {};
@@ -1108,7 +1157,6 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
   private authGeneration = 0;
   private authResolution: Promise<void> = Promise.resolve();
   private authResolutionPending = false;
-  private sessionAllowRules = new Set<string>();
 
   private initTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private sessionEndEmitted = false;
@@ -1132,6 +1180,11 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
   private completedToolUseIds = new Set<string>();
   /** Last cumulative query cost reported by a result (SDK total_cost_usd). */
   private lastCumulativeCostUsd: number | null = null;
+  /**
+   * A resumed session's total_cost_usd starts at the earlier turns' spend.
+   * True until that starting total is known.
+   */
+  private costBaselinePending = false;
   /** Live background tasks from the SDK's background_tasks_changed level. */
   private _backgroundTasks: BackgroundTaskInfo[] = [];
   get backgroundTasks(): BackgroundTaskInfo[] {
@@ -1183,6 +1236,9 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     const query = this.queryInstance;
     if (!query) throw new Error("Claude session is unavailable");
     const usage = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({ skipBehaviors: true });
+    // API key, Bedrock and Vertex: plan limits do not apply, so a 429 there is
+    // a transient rejection, not a window to wait for.
+    if (usage && usage.rate_limits_available === false) return undefined;
     if (!usage?.rate_limits_available || !usage.rate_limits) throw new Error("Claude usage is unavailable");
     return claudeUsageResetAt(usage, this._model);
   }
@@ -1249,6 +1305,11 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     }
 
     this._projectPath = projectPath;
+    this._startLimits = {
+      ...(options?.fallbackModel ? { fallbackModel: options.fallbackModel } : {}),
+      ...(options?.maxTurns != null ? { maxTurns: options.maxTurns } : {}),
+      ...(options?.maxBudgetUsd != null ? { maxBudgetUsd: options.maxBudgetUsd } : {}),
+    };
 
     if (!existsSync(projectPath)) {
       try {
@@ -1268,11 +1329,10 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     this.denyAllPendingPermissions("Session restarted");
     this.permissionModeGeneration += 1;
     this.permissionModeUpdates = Promise.resolve();
-    this._permissionMode = resolvePermissionMode(
+    this.assignPermissionMode(resolvePermissionMode(
       this._permissionMode,
       options?.permissionMode,
-    );
-    this.sessionAllowRules.clear();
+    ));
     this.toolCallsSinceLastResult = 0;
     this.fileEditsSinceLastResult = 0;
     this.pendingAssistantError = null;
@@ -1282,6 +1342,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     this.pendingRecapCommand = false;
     this.setBackgroundTasks([]);
     this.lastCumulativeCostUsd = null;
+    this.costBaselinePending = Boolean(options?.sessionId || options?.continueMode);
     this.launchStartedAt = Date.now();
     if (options?.initialInput) {
       this.pendingInputQueue.push({ text: options.initialInput });
@@ -1316,7 +1377,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
   }
 
   private startSdkQuery(projectPath: string, options?: StartOptions): void {
-    console.log(`[sdk-process] Starting SDK query (cwd: ${projectPath}, mode: ${this._permissionMode ?? "default"}${options?.sessionId ? `, resume: ${options.sessionId}` : ""}${options?.continueMode ? ", continue: true" : ""})`);
+    console.log(`[sdk-process] Starting SDK query (cwd: ${projectPath}, mode: ${this._permissionMode ?? "default"}${options?.sessionId ? `, resume: ${options.sessionId}` : ""}${options?.continueMode && !options?.sessionId ? ", continue: true" : ""})`);
 
     // In -p mode with --input-format stream-json, Claude CLI won't emit
     // system/init until the first user input. Set a fallback timeout to
@@ -1347,8 +1408,13 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
           ? { additionalDirectories: options.additionalDirectories }
           : {}),
         resume: options?.sessionId,
-        continue: options?.continueMode,
+        // With both flags the CLI ignores resume and loads the newest
+        // conversation in the directory, which can be another session.
+        continue: options?.sessionId ? undefined : options?.continueMode,
         permissionMode: this._permissionMode ?? "default",
+        // Lets the app switch a running session to bypassPermissions. Claude
+        // Code refuses this flag for root outside a sandbox, so skip it there.
+        ...(canArmBypassPermissions() ? { allowDangerouslySkipPermissions: true } : {}),
         ...(options?.model ? { model: options.model } : {}),
         ...thinkingOptions,
         ...(thinkingOptions.thinking?.display
@@ -1370,6 +1436,9 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
         },
         includePartialMessages: true,
         agentProgressSummaries: true,
+        // The app stops background tasks with stopTask, so an interrupt
+        // mid-turn ends only the turn instead of killing them.
+        perTaskStopAffordance: true,
         canUseTool: this.handleCanUseTool.bind(this),
         ...(options?.sessionTools
           ? buildSessionToolServer(options.sessionTools)
@@ -1398,6 +1467,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
       ...(options?.fastMode ? { fastMode: true } : {}),
       ...(options?.ultracode ? { ultracode: true } : {}),
     };
+    if (this.costBaselinePending) this.seedCostBaseline(this.queryInstance);
     if (options?.fastMode) {
       this.queryInstance
         .applyFlagSettings({ fastMode: true })
@@ -1509,7 +1579,18 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     }
   }
 
-  private stopBackgroundTasks(): void {
+  /**
+   * Interrupt the running turn, never the background tasks: between turns
+   * with tasks running this does nothing.
+   */
+  interruptTurn(): void {
+    if (this.queryInstance && !this.isTurnActive && this._backgroundTasks.length > 0) {
+      return;
+    }
+    this.interrupt();
+  }
+
+  stopBackgroundTasks(): void {
     const query = this.queryInstance;
     if (!query) return;
     for (const task of this._backgroundTasks) {
@@ -1641,19 +1722,31 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
       return false;
     }
 
-    const rule = buildSessionRule(pending.toolName, pending.input);
-    this.sessionAllowRules.add(rule);
-    console.log(`[sdk-process] Added session allow rule: ${rule}`);
+    const updates = pending.alwaysUpdates;
+    if (!updates) {
+      // The CLI said a persistent rule would grant more than this call, or
+      // offered no rule: allow this call only.
+      console.log(`[sdk-process] approveAlways() for ${pending.toolName}: no session rule offered, allowing once`);
+      this.resolvePendingPermission(id!, pending, {
+        behavior: "allow",
+        updatedInput: pending.input,
+      });
+      return true;
+    }
 
-    // When a file-edit tool is always-approved, the effective mode is
-    // "acceptEdits" — mirror the CLI behaviour by notifying clients.
-    if (isFileEditToolName(pending.toolName) && this._permissionMode !== "acceptEdits") {
-      console.log(`[sdk-process] Permission mode changed: ${this._permissionMode} → acceptEdits (file-edit always-approved)`);
-      this._permissionMode = "acceptEdits";
+    // The CLI owns rule matching. A setMode update really switches the
+    // CLI's mode, so mirror it to clients.
+    const modeUpdate = updates.find(
+      (update): update is Extract<PermissionUpdate, { type: "setMode" }> =>
+        update.type === "setMode",
+    );
+    if (modeUpdate && this._permissionMode !== modeUpdate.mode) {
+      console.log(`[sdk-process] Permission mode changed: ${this._permissionMode} → ${modeUpdate.mode} (always-approved)`);
+      this.assignPermissionMode(modeUpdate.mode as PermissionMode);
       this.emitMessage({
         type: "system",
         subtype: "set_permission_mode",
-        permissionMode: "acceptEdits",
+        permissionMode: modeUpdate.mode as PermissionMode,
         sessionId: this._sessionId ?? undefined,
       });
     }
@@ -1661,12 +1754,8 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     this.resolvePendingPermission(id!, pending, {
       behavior: "allow",
       updatedInput: pending.input,
-      updatedPermissions: [{
-        type: "addRules",
-        rules: [{ toolName: pending.toolName }],
-        behavior: "allow",
-        destination: "session",
-      }],
+      updatedPermissions: updates,
+      decisionClassification: "user_permanent",
     });
     return true;
   }
@@ -1736,7 +1825,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
           return;
         }
       }
-      this._permissionMode = mode;
+      this.assignPermissionMode(mode);
       this.emitMessage({
         type: "system",
         subtype: "set_permission_mode",
@@ -1890,7 +1979,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     return {
       toolUseId: id,
       toolName: pending.toolName,
-      input: { ...pending.input },
+      input: presentedPermissionInput(pending),
     };
   }
 
@@ -1902,7 +1991,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     return [...this.pendingPermissions].map(([toolUseId, pending]) => ({
       toolUseId,
       toolName: pending.toolName,
-      input: { ...pending.input },
+      input: presentedPermissionInput(pending),
     }));
   }
 
@@ -2097,12 +2186,22 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
         }
       }
 
-      if (message.type === "rate_limit_event" && message.rate_limit_info.status === "rejected") {
+      if (message.type === "rate_limit_event") {
         const info = message.rate_limit_info;
-        this.usageLimitResetAt = futureResetAt(info.resetsAt) ?? futureResetAt(info.overageResetsAt);
-        this.emit("usage_limit", this.usageLimitResetAt);
+        if (isHardClaudeUsageRejection(info)) {
+          this.usageLimitResetAt = futureResetAt(info.resetsAt) ?? futureResetAt(info.overageResetsAt);
+          this.emit("usage_limit", this.usageLimitResetAt);
+        } else {
+          // Allowed again, or extra usage pays: a stored plan reset is stale.
+          this.usageLimitResetAt = undefined;
+        }
       }
-      if (message.type === "assistant" && message.error === "rate_limit") {
+      if (
+        message.type === "assistant"
+        && message.error === "rate_limit"
+        // API keys have no plan window; their 429s are retried per send.
+        && this.authClassification !== "api_key"
+      ) {
         // Install the wait synchronously, before result/input_ready can drain it.
         this.emit("usage_limit");
         const query = this.queryInstance;
@@ -2115,6 +2214,22 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
 
       // Convert SDK message to ServerMessages
       const convertedMsgs = sdkMessageToServerMessages(message);
+      if (message.type === "result" && convertedMsgs.length === 0 && this.pendingAssistantError) {
+        // An error result with only internal diagnostics, after a typed
+        // assistant error: the turn still needs one failed result to end it
+        // (app, push, auto-rename). The typed error supplies its text below.
+        const raw = message as Record<string, unknown>;
+        convertedMsgs.push({
+          type: "result",
+          subtype: "error",
+          error: "Unknown error",
+          cost: raw.total_cost_usd as number,
+          duration: raw.duration_ms as number,
+          sessionId: message.session_id,
+          stopReason: raw.stop_reason as string | undefined,
+          ...extractTokenUsage(raw.usage),
+        });
+      }
       if (message.type === "assistant" && this.pendingAssistantError === null) {
         this.pendingAssistantError = claudeAssistantErrorMessage(
           (message as Record<string, unknown>).error,
@@ -2167,9 +2282,15 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
                 !isInternalClaudeResultError(error),
             );
           if (!hasRealResultError) {
+            const typedError = this.pendingAssistantError;
             this.flushPendingAssistantError();
             if (serverMsg.type === "result" && serverMsg.subtype === "error") {
-              serverMsg = null;
+              // The typed error line explains the failure; keep the result
+              // as the turn's end marker with the same text.
+              serverMsg = {
+                ...serverMsg,
+                error: typedError.type === "error" ? typedError.message : serverMsg.error,
+              };
             }
           } else {
             this.pendingAssistantError = null;
@@ -2178,9 +2299,6 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
         if (serverMsg) {
           this.emitMessage(serverMsg);
         }
-      }
-      if (message.type === "result" && convertedMsgs.length === 0 && this.pendingAssistantError) {
-        this.flushPendingAssistantError();
       }
       // Extract session ID and model from system/init
       if (message.type === "system" && "subtype" in message && (message as Record<string, unknown>).subtype === "init") {
@@ -2209,7 +2327,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
           const newMode = sys.permissionMode as PermissionMode;
           if (newMode !== this._permissionMode) {
             console.log(`[sdk-process] Permission mode changed: ${this._permissionMode} → ${newMode}`);
-            this._permissionMode = newMode;
+            this.assignPermissionMode(newMode);
             this.emitMessage({
               type: "system",
               subtype: "set_permission_mode",
@@ -2275,24 +2393,22 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     input: Record<string, unknown>,
     options: {
       signal: AbortSignal;
-      suggestions?: unknown[];
+      suggestions?: PermissionUpdate[];
+      suppressAlwaysAllowRule?: boolean;
+      autoModeUnchecked?: boolean;
       toolUseID: string;
     },
   ): Promise<PermissionResult> {
-    // AskUserQuestion: always forward to client for response
-    if (toolName === "AskUserQuestion") {
-      return this.waitForPermission(options.toolUseID, toolName, input, options.signal);
-    }
-
-    // Auto-approve check: session allow rules
-    if (matchesSessionRule(toolName, input, this.sessionAllowRules)) {
-      return { behavior: "allow", updatedInput: input };
-    }
-
-    // SDK handles permissionMode internally, but canUseTool is only called
-    // for tools that the SDK thinks need permission. We emit the request
-    // to the mobile client and wait.
-    return this.waitForPermission(options.toolUseID, toolName, input, options.signal);
+    // The CLI does all rule matching (permission mode, settings rules and
+    // session rules added through "always allow"); anything reaching this
+    // callback is a prompt the user must see.
+    return this.waitForPermission(
+      options.toolUseID,
+      toolName,
+      input,
+      options.signal,
+      toolName === "AskUserQuestion" ? undefined : alwaysUpdatesFor(toolName, options),
+    );
   }
 
   private waitForPermission(
@@ -2300,6 +2416,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
     toolName: string,
     input: Record<string, unknown>,
     signal: AbortSignal,
+    alwaysUpdates?: PermissionUpdate[],
   ): Promise<PermissionResult> {
     // Already cancelled: answer without announcing a request nobody can act on.
     if (signal.aborted) {
@@ -2313,6 +2430,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
         resolve,
         toolName,
         input,
+        ...(alwaysUpdates ? { alwaysUpdates } : {}),
         announcingRequest: true,
       };
       this.pendingPermissions.set(toolUseId, pending);
@@ -2323,7 +2441,7 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
         type: "permission_request",
         toolUseId,
         toolName,
-        input,
+        input: presentedPermissionInput(pending),
       });
       pending.announcingRequest = false;
       for (const event of pending.resolutionEventsPending ?? []) {
@@ -2388,12 +2506,42 @@ export class SdkProcess extends EventEmitter<SdkProcessEvents> {
    * show and sum cost per result. Report the spend since the previous result;
    * a smaller total means the CLI reset it (e.g. /clear).
    */
+  /**
+   * Read the resumed session's starting total so the first result reports
+   * only its own spend. Uses the SDK's experimental usage call, which answers
+   * before the first turn.
+   */
+  private seedCostBaseline(query: Query): void {
+    const read = query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+    if (typeof read !== "function") return;
+    Promise.resolve()
+      .then(() => read.call(query, { skipBehaviors: true }))
+      .then((usage) => {
+        if (this.queryInstance !== query || !this.costBaselinePending) return;
+        const total = usage?.session?.total_cost_usd;
+        if (typeof total !== "number" || !Number.isFinite(total) || total < 0) return;
+        this.lastCumulativeCostUsd = total > 0 ? total : null;
+        this.costBaselinePending = false;
+      })
+      .catch((err) => {
+        console.log(`[sdk-process] Resume cost baseline unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      });
+  }
+
   private withPerTurnCost<T extends Extract<ServerMessage, { type: "result" }>>(
     msg: T,
   ): T {
     if (typeof msg.cost !== "number") return msg;
     const cumulative = msg.cost;
     if (!Number.isFinite(cumulative) || cumulative <= 0) return msg;
+    if (this.costBaselinePending) {
+      // The starting total is unknown: this total includes earlier turns,
+      // so report no cost for this result and measure from here on.
+      this.costBaselinePending = false;
+      this.lastCumulativeCostUsd = cumulative;
+      const { cost: _total, ...withoutCost } = msg;
+      return withoutCost as T;
+    }
     const previous = this.lastCumulativeCostUsd;
     this.lastCumulativeCostUsd = cumulative;
     const perTurn =

@@ -912,6 +912,27 @@ export class SessionManager {
           });
         }
 
+        // Claude sends a names-only init every turn; keep the descriptions
+        // from supportedCommands() so the app's command list does not lose them.
+        if (
+          effectiveProvider === "claude" &&
+          msg.type === "system" &&
+          msg.subtype === "init" &&
+          msg.slashCommands &&
+          !msg.skillMetadata
+        ) {
+          const names = new Set(msg.slashCommands);
+          const metadata = this.commandCache
+            .get(this.commandCacheKey(effectiveProvider, effectiveCwd))
+            ?.skillMetadata?.filter(
+              (entry) => typeof entry.name === "string" && names.has(entry.name),
+            )
+            .map(({ shortDescription: _short, ...entry }) => entry);
+          if (metadata && metadata.length > 0) {
+            msg = { ...msg, skillMetadata: metadata } as ServerMessage;
+          }
+        }
+
         if (effectiveProvider === "claude") {
           // Capture Claude session_id from result events
           if (msg.type === "result" && "sessionId" in msg && msg.sessionId) {
@@ -2108,6 +2129,14 @@ export class SessionManager {
     };
     (msg as Record<string, unknown>).historySeq = entry.seq;
     session.historyRevision = entry.seq;
+    if (
+      session.provider === "claude" &&
+      msg.type === "system" &&
+      msg.subtype === "init" &&
+      msg.skillMetadata
+    ) {
+      this.dropOlderInitCommandMetadata(session);
+    }
     session.history.push(msg);
     session.historyEntries.push(entry);
     if (msg.type === "user_input" && !msg.isMeta) {
@@ -2460,6 +2489,26 @@ export class SessionManager {
       observe(session.queuedInput.userMessageUuid);
     }
     return codexUserTurnUuid(Math.max(maxOrdinal, userTurnCount) + 1);
+  }
+
+  /**
+   * Claude sends an init every turn, each forwarded with the command
+   * descriptions. Keep them only on the newest init in history: replay ends
+   * with it, so the app still gets them, and history does not hold a copy
+   * per turn.
+   */
+  private dropOlderInitCommandMetadata(session: SessionInfo): void {
+    for (let i = session.history.length - 1; i >= 0; i--) {
+      const old = session.history[i];
+      if (old.type !== "system" || old.subtype !== "init" || !old.skillMetadata) {
+        continue;
+      }
+      const { skillMetadata: _metadata, ...rest } = old;
+      const stripped = rest as ServerMessage;
+      session.history[i] = stripped;
+      const historyEntry = session.historyEntries[i];
+      if (historyEntry?.message === old) historyEntry.message = stripped;
+    }
   }
 
   private trimHistory(session: SessionInfo): void {
@@ -3187,6 +3236,7 @@ export class SessionManager {
     const sessionTools = this.messenger?.toolsFor(session.id);
     return {
       ...(sessionTools ? { sessionTools } : {}),
+      ...sdkProcess.startLimits,
       permissionMode: sdkProcess.permissionMode,
       ...(session.sandboxEnabled != null
         ? { sandboxEnabled: session.sandboxEnabled }
